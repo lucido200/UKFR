@@ -1,0 +1,705 @@
+const http = require('node:http');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const ROOT = __dirname;
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const DATA_DIR = path.join(ROOT, 'data');
+const DATA_FILE = path.join(DATA_DIR, 'clinic.json');
+const FLOORPLAN_FILE = path.join(PUBLIC_DIR, 'floorplans.json');
+const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '127.0.0.1';
+const SESSION_MAX_AGE = 12 * 60 * 60 * 1000;
+const sessions = new Map();
+const departments = [
+  'Klinikleitung',
+  'Ärztlicher Dienst',
+  'Pflegedienst',
+  'Medizinisch-Technischer Dienst',
+];
+const departmentRoles = {
+  'Klinikleitung': [
+    'Klinikleitung',
+    'Stellv. Klinikleitung',
+    'Ärztlicher Direktor/-in',
+    'Stellv. Ärztlicher Direktor/-in',
+    'Pflegedirektor/-in',
+    'Stellv. Pflegedirektor/-in',
+  ],
+  'Ärztlicher Dienst': [
+    'Chefarzt/-in', 'Stellv. Chefarzt/-in', 'Oberarzt/-in', 'Facharzt/-in',
+    'Assistenzarzt/-in', 'Medizinstudent/-in',
+  ],
+  'Pflegedienst': [
+    'Pflegedienstleitung', 'Stationsleitung NS 1', 'Stationsleitung NS 2', 'Stationsleitung ITS 1',
+    'Intensivpflegefachkraft', 'Pflegefachkraft', 'Pflegehelfer/-in', 'Pflegeauszubildende/-r',
+  ],
+  'Medizinisch-Technischer Dienst': [
+    'Operationstechnische/-r Assistent/-in', 'Anästhesietechnische/-r Assist/-in',
+    'Medizinische/-r Technolog/-in für Radiologie', 'Medizinische/-r Fachangestellte/-r',
+  ],
+};
+
+let store;
+let floorPlan;
+
+function id() {
+  return crypto.randomUUID();
+}
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash };
+}
+
+function verifyPassword(password, salt, expected) {
+  const actual = Buffer.from(hashPassword(password, salt).hash, 'hex');
+  const target = Buffer.from(expected, 'hex');
+  return actual.length === target.length && crypto.timingSafeEqual(actual, target);
+}
+
+async function persist() {
+  const temporaryFile = `${DATA_FILE}.${process.pid}.tmp`;
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  await fs.writeFile(temporaryFile, JSON.stringify(store, null, 2), { mode: 0o600 });
+  await fs.rename(temporaryFile, DATA_FILE);
+}
+
+async function loadStore() {
+  floorPlan = JSON.parse(await fs.readFile(FLOORPLAN_FILE, 'utf8'));
+  try {
+    store = JSON.parse(await fs.readFile(DATA_FILE, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    store = { users: [], applications: [], patients: [], staff: [] };
+    await persist();
+  }
+  let migrated = false;
+  for (const patient of store.patients) {
+    if (!Array.isArray(patient.vitalsHistory)) { patient.vitalsHistory = []; migrated = true; }
+    if (!Array.isArray(patient.documents)) { patient.documents = []; migrated = true; }
+    if (!Array.isArray(patient.diagnoses)) { patient.diagnoses = []; migrated = true; }
+    if (!Array.isArray(patient.rescueMedications)) { patient.rescueMedications = []; migrated = true; }
+    if (!patient.rescueProtocol || typeof patient.rescueProtocol !== 'object') { patient.rescueProtocol = {}; migrated = true; }
+    for (const section of ['x', 'a', 'b', 'c', 'd', 'e']) {
+      if (typeof patient.rescueProtocol[section] !== 'string') { patient.rescueProtocol[section] = ''; migrated = true; }
+    }
+  }
+  if (migrated) await persist();
+}
+
+function addCalendarMonths(value, months) {
+  const date = new Date(value);
+  const day = date.getDate();
+  date.setDate(1);
+  date.setMonth(date.getMonth() + months);
+  const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  date.setDate(Math.min(day, lastDay));
+  return date;
+}
+
+async function archiveExpiredDocuments() {
+  const now = Date.now();
+  let changed = false;
+  for (const patient of store.patients) {
+    const retained = [];
+    for (const document of patient.documents || []) {
+      const createdAt = new Date(document.createdAt).getTime();
+      if (!Number.isFinite(createdAt)) { retained.push(document); continue; }
+      const archiveAt = createdAt + 14 * 24 * 60 * 60 * 1000;
+      if (!document.archivedAt && now >= archiveAt) {
+        document.statusBeforeArchive = document.status;
+        document.status = 'Archiviert';
+        document.archivedAt = new Date(archiveAt).toISOString();
+        changed = true;
+      }
+      if (document.archivedAt && now >= addCalendarMonths(document.archivedAt, 4).getTime()) {
+        patient.events?.unshift({ type: 'Dokument gelöscht', text: 'Aufbewahrungsfrist abgelaufen.', at: new Date().toISOString() });
+        changed = true;
+        continue;
+      }
+      retained.push(document);
+    }
+    patient.documents = retained;
+  }
+  if (changed) await persist();
+}
+
+function sendJson(response, status, value, headers = {}) {
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    ...headers,
+  });
+  response.end(JSON.stringify(value));
+}
+
+function readBody(request) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    request.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 1_000_000) {
+        reject(new Error('Die Anfrage ist zu groß.'));
+        request.destroy();
+      }
+    });
+    request.on('end', () => {
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch {
+        reject(new Error('Ungültige JSON-Anfrage.'));
+      }
+    });
+    request.on('error', reject);
+  });
+}
+
+function publicUser(user) {
+  return { id: user.id, username: user.username, displayName: user.displayName, role: user.role };
+}
+
+function currentUser(request) {
+  const cookies = Object.fromEntries((request.headers.cookie || '').split(';').map((part) => {
+    const separator = part.indexOf('=');
+    return separator < 0 ? ['', ''] : [part.slice(0, separator).trim(), part.slice(separator + 1).trim()];
+  }));
+  const token = cookies.ukf_session;
+  const session = token && sessions.get(token);
+  if (!session || session.expiresAt < Date.now()) {
+    if (token) sessions.delete(token);
+    return null;
+  }
+  return store.users.find((user) => user.id === session.userId) || null;
+}
+
+function hasRole(user, roles) {
+  return Boolean(user && roles.includes(user.role));
+}
+
+function destinationCategoryForRoom(roomId) {
+  const numericRoomId = Number(roomId);
+  if (!Number.isInteger(numericRoomId)) return null;
+  return Object.entries(floorPlan.destinationCategories || {}).find(([, roomIds]) => roomIds.includes(numericRoomId))?.[0] || null;
+}
+
+function roomForId(roomId) {
+  return floorPlan.floors.flatMap((floor) => floor.rooms.map((room) => ({ floor, room })))
+    .find(({ room }) => String(room[0]) === String(roomId));
+}
+
+function bedNumberForRoom(room, bedId) {
+  const prefix = `${room[0]}-`;
+  if (typeof bedId !== 'string' || !bedId.startsWith(prefix)) return null;
+  const bedNumber = Number(bedId.slice(prefix.length));
+  const capacity = Number(room[9] || 1);
+  return Number.isInteger(bedNumber) && bedNumber >= 1 && bedNumber <= capacity ? bedNumber : null;
+}
+
+function bedIsOccupied(roomId, bedId, exceptPatientId = null) {
+  return store.patients.some((patient) => patient.status === 'Stationär'
+    && String(patient.roomId) === String(roomId)
+    && patient.id !== exceptPatientId
+    && String(patient.bedId || `${patient.roomId}-1`) === String(bedId));
+}
+
+function bedDisplayName(room, bedId) {
+  const bedNumber = bedNumberForRoom(room, bedId);
+  const capacity = Number(room[9] || 1);
+  return capacity > 1 ? `${room[0]} · ${room[1]} · Bett ${bedNumber}/${capacity}` : `${room[0]} · ${room[1]}`;
+}
+
+function cookie(value, maxAge) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `ukf_session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
+}
+
+async function notifyDiscord(application) {
+  const webhook = process.env.DISCORD_WEBHOOK_URL;
+  if (!webhook) return;
+  try {
+    const response = await fetch(webhook, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        embeds: [{
+          title: 'Neue Bewerbung · UKF Fichtenried',
+          color: 0x2f7258,
+          fields: [
+            { name: 'Name', value: `${application.firstName} ${application.lastName}`, inline: true },
+            { name: 'Gewünschter Bereich', value: application.department || 'Nicht angegeben', inline: true },
+            { name: 'Kontakt', value: application.discord || application.email || 'Nicht angegeben' },
+          ],
+          description: application.motivation || 'Keine zusätzliche Nachricht.',
+          timestamp: application.createdAt,
+        }],
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) console.error(`Discord-Webhook antwortete mit HTTP ${response.status}.`);
+  } catch (error) {
+    console.error(`Discord-Benachrichtigung fehlgeschlagen: ${error.message}`);
+  }
+}
+
+function requiredText(value, label, maxLength = 500) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} ist erforderlich.`);
+  return value.trim().slice(0, maxLength);
+}
+
+function recordVitals(patient, values, recordedBy) {
+  const nextVitals = Object.fromEntries(['bloodPressure', 'pulse', 'temperature', 'oxygen', 'bloodGlucose', 'etco2', 'respiratoryRate'].map((field) => [field, String(values[field] || '').trim().slice(0, 80)]));
+  const hasMeasurement = Object.values(nextVitals).some(Boolean);
+  const previousMeasurement = patient.vitalsHistory?.[0]?.values;
+  const changed = Object.keys(nextVitals).some((field) => nextVitals[field] !== String(patient.vitals?.[field] || ''));
+  patient.vitals = nextVitals;
+  patient.vitalsHistory ||= [];
+  if (hasMeasurement && (changed || !previousMeasurement)) {
+    patient.vitalsHistory.unshift({ id: id(), at: new Date().toISOString(), recordedBy, values: { ...nextVitals } });
+  }
+}
+
+async function handleApi(request, response, url) {
+  const method = request.method;
+  const route = url.pathname;
+  const user = currentUser(request);
+
+  if (route === '/api/setup' && method === 'GET') {
+    return sendJson(response, 200, { setupNeeded: store.users.length === 0 });
+  }
+
+  if (route === '/api/setup' && method === 'POST') {
+    if (store.users.length > 0) return sendJson(response, 409, { error: 'Die Ersteinrichtung ist bereits abgeschlossen.' });
+    const body = await readBody(request);
+    const username = requiredText(body.username, 'Benutzername', 40).toLowerCase();
+    if (username.length < 3) return sendJson(response, 400, { error: 'Der Benutzername muss mindestens 3 Zeichen lang sein.' });
+    if (typeof body.password !== 'string' || body.password.length < 12) {
+      return sendJson(response, 400, { error: 'Das Passwort muss mindestens 12 Zeichen lang sein.' });
+    }
+    const credentials = hashPassword(body.password);
+    const admin = {
+      id: id(), username, displayName: requiredText(body.displayName, 'Anzeigename', 80), role: 'admin',
+      ...credentials, createdAt: new Date().toISOString(),
+    };
+    store.users.push(admin);
+    await persist();
+    const token = crypto.randomBytes(32).toString('hex');
+    sessions.set(token, { userId: admin.id, expiresAt: Date.now() + SESSION_MAX_AGE });
+    return sendJson(response, 201, { user: publicUser(admin) }, { 'Set-Cookie': cookie(token, SESSION_MAX_AGE / 1000) });
+  }
+
+  if (route === '/api/login' && method === 'POST') {
+    const body = await readBody(request);
+    const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const account = store.users.find((entry) => entry.username === username);
+    if (!account || typeof body.password !== 'string' || !verifyPassword(body.password, account.salt, account.hash)) {
+      return sendJson(response, 401, { error: 'Benutzername oder Passwort ist falsch.' });
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    sessions.set(token, { userId: account.id, expiresAt: Date.now() + SESSION_MAX_AGE });
+    return sendJson(response, 200, { user: publicUser(account) }, { 'Set-Cookie': cookie(token, SESSION_MAX_AGE / 1000) });
+  }
+
+  if (route === '/api/logout' && method === 'POST') {
+    const token = (request.headers.cookie || '').match(/(?:^|;\s*)ukf_session=([^;]+)/)?.[1];
+    if (token) sessions.delete(token);
+    return sendJson(response, 200, { ok: true }, { 'Set-Cookie': cookie('', 0) });
+  }
+
+  if (route === '/api/session' && method === 'GET') {
+    return sendJson(response, 200, { user: user ? publicUser(user) : null });
+  }
+
+  if (route === '/api/applications' && method === 'POST') {
+    const body = await readBody(request);
+    if (!departments.includes(body.department)) return sendJson(response, 400, { error: 'Ungültiger gewünschter Bereich.' });
+    const application = {
+      id: id(), firstName: requiredText(body.firstName, 'Vorname', 80),
+      lastName: requiredText(body.lastName, 'Nachname', 80),
+      discord: String(body.discord || '').slice(0, 120), email: String(body.email || '').slice(0, 160),
+      department: requiredText(body.department, 'Gewünschter Bereich', 100),
+      experience: String(body.experience || '').slice(0, 2000), motivation: requiredText(body.motivation, 'Motivation', 4000),
+      status: 'Eingegangen', internalNote: '', createdAt: new Date().toISOString(),
+    };
+    store.applications.unshift(application);
+    await persist();
+    await notifyDiscord(application);
+    return sendJson(response, 201, { ok: true, message: 'Deine Bewerbung ist bei der Personalverwaltung eingegangen.' });
+  }
+
+  if (!user) return sendJson(response, 401, { error: 'Bitte melde dich zuerst an.' });
+
+  if (route === '/api/floorplan' && method === 'GET') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    return sendJson(response, 200, floorPlan);
+  }
+
+  if (route === '/api/applications' && method === 'GET') {
+    if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    return sendJson(response, 200, store.applications);
+  }
+
+  const applicationMatch = route.match(/^\/api\/applications\/([^/]+)$/);
+  if (applicationMatch && method === 'PATCH') {
+    if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const body = await readBody(request);
+    const application = store.applications.find((item) => item.id === applicationMatch[1]);
+    if (!application) return sendJson(response, 404, { error: 'Bewerbung nicht gefunden.' });
+    if (!['Eingegangen', 'In Prüfung', 'Gespräch geplant', 'Angenommen', 'Abgelehnt'].includes(body.status)) {
+      if (body.status !== undefined) return sendJson(response, 400, { error: 'Ungültiger Bewerbungsstatus.' });
+    }
+    if (body.status) application.status = body.status;
+    application.internalNote = typeof body.internalNote === 'string' ? body.internalNote.slice(0, 2000) : application.internalNote;
+    const editableFields = { firstName: 80, lastName: 80, discord: 120, email: 160, department: 100, experience: 2000, motivation: 4000 };
+    for (const [field, maxLength] of Object.entries(editableFields)) {
+      if (typeof body[field] === 'string') application[field] = body[field].trim().slice(0, maxLength);
+    }
+    if (!application.firstName || !application.lastName || !application.department || !application.motivation) {
+      return sendJson(response, 400, { error: 'Vorname, Nachname, Bereich und Motivation dürfen nicht leer sein.' });
+    }
+    if (!departments.includes(application.department)) return sendJson(response, 400, { error: 'Ungültiger gewünschter Bereich.' });
+    application.updatedAt = new Date().toISOString();
+    await persist();
+    return sendJson(response, 200, application);
+  }
+
+  if (route === '/api/patients' && method === 'GET') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    return sendJson(response, 200, store.patients);
+  }
+
+  if (route === '/api/patients' && method === 'POST') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const body = await readBody(request);
+    const destinationCategory = destinationCategoryForRoom(body.roomId);
+    const initialRoom = roomForId(body.roomId);
+    if (!initialRoom || !initialRoom.room[7] || destinationCategory !== body.destinationCategory) return sendJson(response, 400, { error: 'Bitte einen freien Raum aus dem gewählten Zielbereich auswählen.' });
+    if (!bedNumberForRoom(initialRoom.room, body.bedId)) return sendJson(response, 400, { error: 'Bitte einen gültigen Bettplatz auswählen.' });
+    if (bedIsOccupied(body.roomId, body.bedId)) return sendJson(response, 409, { error: 'Dieser Bettplatz ist bereits belegt.' });
+    const admissionReason = String(body.admissionReason || '').trim().slice(0, 4000);
+    const initialDiagnosis = String(body.initialDiagnosis || '').trim()
+      ? { id: id(), classification: 'Verdachtsdiagnose', name: requiredText(body.initialDiagnosis, 'Verdachtsdiagnose', 300), justification: requiredText(body.initialDiagnosisJustification, 'Begründung der Verdachtsdiagnose', 2000), status: 'Offen', at: new Date().toISOString(), by: user.displayName }
+      : null;
+    const events = [{ type: 'Aufnahme', text: admissionReason || `Aufgenommen durch ${user.displayName}`, at: new Date().toISOString() }];
+    if (initialDiagnosis) events.unshift({ type: 'Verdachtsdiagnose aufgenommen', text: `${initialDiagnosis.name} · ${initialDiagnosis.justification}`, at: initialDiagnosis.at });
+    const patient = {
+      id: id(), firstName: requiredText(body.firstName, 'Vorname', 80), lastName: requiredText(body.lastName, 'Nachname', 80),
+      dob: String(body.dob || ''), gender: String(body.gender || ''), insurance: String(body.insurance || ''),
+      bloodType: String(body.bloodType || ''), allergies: String(body.allergies || ''),
+      admissionReason,
+      emergencyName: String(body.emergencyName || ''), emergencyPhone: String(body.emergencyPhone || ''),
+      emergencyRelation: String(body.emergencyRelation || ''),
+      station: destinationCategory, floor: initialRoom.floor.shortName,
+      bed: bedDisplayName(initialRoom.room, body.bedId), bedId: String(body.bedId),
+      roomId: String(body.roomId), destinationCategory, status: 'Stationär', diagnoses: initialDiagnosis ? [initialDiagnosis] : [],
+      vitals: {}, vitalsHistory: [],
+      rescueProtocol: Object.fromEntries(['x', 'a', 'b', 'c', 'd', 'e'].map((section) => [section, String(body[`assessment${section.toUpperCase()}`] || '').slice(0, 2000)])),
+      rescueMedications: [], consults: [], surgeries: [], events,
+      createdAt: new Date().toISOString(),
+    };
+    recordVitals(patient, {
+      bloodPressure: body.bloodPressure, pulse: body.pulse, temperature: body.temperature, oxygen: body.oxygen,
+      bloodGlucose: body.bloodGlucose, etco2: body.etco2, respiratoryRate: body.respiratoryRate,
+    }, user.displayName);
+    store.patients.unshift(patient);
+    await persist();
+    return sendJson(response, 201, patient);
+  }
+
+  if (route === '/api/doctors' && method === 'GET') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    return sendJson(response, 200, store.users.filter((account) => account.role === 'klinik').map(publicUser));
+  }
+
+  const documentsRoute = route.match(/^\/api\/patients\/([^/]+)\/documents(?:\/([^/]+)(?:\/(approve))?)?$/);
+  if (documentsRoute) {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const patient = store.patients.find((item) => item.id === documentsRoute[1]);
+    if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
+    patient.documents ||= [];
+    if (method === 'GET' && !documentsRoute[2]) return sendJson(response, 200, patient.documents);
+    if (method === 'POST' && !documentsRoute[2]) {
+      const body = await readBody(request);
+      if (body.type !== 'Arztbrief') return sendJson(response, 400, { error: 'Unbekannter Dokumenttyp.' });
+      const treatingDoctor = store.users.find((account) => account.id === body.treatingDoctorUserId && account.role === 'klinik');
+      if (!treatingDoctor) return sendJson(response, 400, { error: 'Bitte einen behandelnden Arzt aus dem Klinikteam zuweisen.' });
+      const now = new Date().toISOString();
+      const document = {
+        id: id(), type: 'Arztbrief', title: requiredText(body.title, 'Betreff', 160),
+        recipient: requiredText(body.recipient, 'Empfänger', 160),
+        diagnosis: String(body.diagnosis || '').slice(0, 3000), findings: String(body.findings || '').slice(0, 3000),
+        treatment: String(body.treatment || '').slice(0, 5000), course: String(body.course || '').slice(0, 5000),
+        recommendations: String(body.recommendations || '').slice(0, 4000), status: 'Entwurf',
+        createdByUserId: user.id, createdByName: user.displayName,
+        treatingDoctorUserId: treatingDoctor.id, treatingDoctorName: treatingDoctor.displayName,
+        createdAt: now, updatedAt: now,
+      };
+      patient.documents.unshift(document);
+      patient.events.unshift({ type: 'Arztbrief erstellt', text: `${document.title} · Entwurf für ${document.recipient}`, at: now });
+      await persist();
+      return sendJson(response, 201, document);
+    }
+    const document = patient.documents.find((item) => item.id === documentsRoute[2]);
+    if (!document) return sendJson(response, 404, { error: 'Dokument nicht gefunden.' });
+    if (method === 'PATCH' && !documentsRoute[3]) {
+      if (document.status !== 'Entwurf' || document.archivedAt) return sendJson(response, 409, { error: 'Nur aktive Entwürfe können bearbeitet werden.' });
+      if (user.id !== document.createdByUserId && user.id !== document.treatingDoctorUserId) return sendJson(response, 403, { error: 'Nur Verfasser oder behandelnder Arzt dürfen diesen Entwurf bearbeiten.' });
+      const body = await readBody(request);
+      for (const [field, label, maxLength] of [['title', 'Betreff', 160], ['recipient', 'Empfänger', 160]]) {
+        if (typeof body[field] === 'string') document[field] = requiredText(body[field], label, maxLength);
+      }
+      for (const [field, maxLength] of Object.entries({ diagnosis: 3000, findings: 3000, treatment: 5000, course: 5000, recommendations: 4000 })) {
+        if (typeof body[field] === 'string') document[field] = body[field].slice(0, maxLength);
+      }
+      if (body.treatingDoctorUserId) {
+        const treatingDoctor = store.users.find((account) => account.id === body.treatingDoctorUserId && account.role === 'klinik');
+        if (!treatingDoctor) return sendJson(response, 400, { error: 'Ungültiger behandelnder Arzt.' });
+        document.treatingDoctorUserId = treatingDoctor.id;
+        document.treatingDoctorName = treatingDoctor.displayName;
+      }
+      document.updatedAt = new Date().toISOString();
+      await persist();
+      return sendJson(response, 200, document);
+    }
+    if (method === 'POST' && documentsRoute[3] === 'approve') {
+      if (user.role !== 'klinik' || user.id !== document.treatingDoctorUserId) {
+        return sendJson(response, 403, { error: 'Nur der zugewiesene behandelnde Arzt darf den Brief freigeben.' });
+      }
+      if (document.status !== 'Entwurf' || document.archivedAt) return sendJson(response, 409, { error: 'Nur aktive Entwürfe können freigegeben werden.' });
+      document.status = 'Freigegeben';
+      document.approvedAt = new Date().toISOString();
+      document.approvedByUserId = user.id;
+      document.approvedByName = user.displayName;
+      document.updatedAt = document.approvedAt;
+      patient.events.unshift({ type: 'Arztbrief freigegeben', text: `${document.title} · ${user.displayName}`, at: document.approvedAt });
+      await persist();
+      return sendJson(response, 200, document);
+    }
+    return sendJson(response, 405, { error: 'Aktion für dieses Dokument nicht zulässig.' });
+  }
+
+  const diagnosesRoute = route.match(/^\/api\/patients\/([^/]+)\/diagnoses$/);
+  if (diagnosesRoute && method === 'POST') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const patient = store.patients.find((item) => item.id === diagnosesRoute[1]);
+    if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
+    const body = await readBody(request);
+    if (!['Diagnose', 'Verdachtsdiagnose'].includes(body.classification)) return sendJson(response, 400, { error: 'Bitte Diagnose oder Verdachtsdiagnose auswählen.' });
+    const diagnosis = {
+      id: id(), classification: body.classification,
+      name: requiredText(body.name, 'Diagnose', 300),
+      justification: requiredText(body.justification, 'Begründung', 2000),
+      status: body.classification === 'Verdachtsdiagnose' ? 'Offen' : 'Gesichert',
+      at: new Date().toISOString(), by: user.displayName, userId: user.id,
+    };
+    patient.diagnoses ||= [];
+    patient.diagnoses.unshift(diagnosis);
+    patient.events.unshift({ type: `${diagnosis.classification} dokumentiert`, text: `${diagnosis.name} · ${diagnosis.justification}`, at: diagnosis.at });
+    await persist();
+    return sendJson(response, 201, { patient, diagnosis });
+  }
+
+  const rescueMedicationRoute = route.match(/^\/api\/patients\/([^/]+)\/rescue-medications$/);
+  if (rescueMedicationRoute && method === 'POST') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const patient = store.patients.find((item) => item.id === rescueMedicationRoute[1]);
+    if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
+    const body = await readBody(request);
+    const givenAt = body.givenAt ? new Date(body.givenAt).toISOString() : new Date().toISOString();
+    const medication = {
+      id: id(), name: requiredText(body.name, 'Medikament', 160), dose: requiredText(body.dose, 'Dosierung', 120),
+      route: String(body.route || '').slice(0, 120), givenAt,
+      givenBy: String(body.givenBy || user.displayName).slice(0, 120), source: 'Rettungsdienst',
+      note: String(body.note || '').slice(0, 1000), recordedAt: new Date().toISOString(),
+    };
+    patient.rescueMedications ||= [];
+    patient.rescueMedications.unshift(medication);
+    patient.events.unshift({ type: 'Rettungsdienstmedikament dokumentiert', text: `${medication.name} ${medication.dose}`, at: medication.recordedAt });
+    await persist();
+    return sendJson(response, 201, { patient, medication });
+  }
+
+  const patientMatch = route.match(/^\/api\/patients\/([^/]+)(?:\/(actions))?$/);
+  if (patientMatch && method === 'PATCH') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const patient = store.patients.find((item) => item.id === patientMatch[1]);
+    if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
+    const body = await readBody(request);
+    if (!patientMatch[2]) {
+      for (const field of ['firstName', 'lastName', 'dob', 'gender', 'insurance', 'bloodType', 'allergies', 'admissionReason', 'emergencyName', 'emergencyPhone', 'emergencyRelation']) {
+        if (typeof body[field] === 'string') patient[field] = body[field].slice(0, 1000);
+      }
+      if (body.vitals && typeof body.vitals === 'object') {
+        recordVitals(patient, body.vitals, user.displayName);
+      }
+      if (body.rescueProtocol && typeof body.rescueProtocol === 'object') {
+        patient.rescueProtocol ||= {};
+        for (const section of ['x', 'a', 'b', 'c', 'd', 'e']) {
+          if (typeof body.rescueProtocol[section] === 'string') patient.rescueProtocol[section] = body.rescueProtocol[section].slice(0, 2000);
+        }
+      }
+      patient.events.unshift({ type: 'Akte aktualisiert', text: `Stammdaten aktualisiert durch ${user.displayName}`, at: new Date().toISOString() });
+    } else {
+      const now = new Date().toISOString();
+      if (body.type === 'transfer') {
+        const destinationCategory = destinationCategoryForRoom(body.roomId);
+        const target = roomForId(body.roomId);
+        if (!target || !target.room[7] || destinationCategory !== body.destinationCategory) return sendJson(response, 400, { error: 'Dieser Raum gehört nicht zum ausgewählten Zielbereich.' });
+        if (!bedNumberForRoom(target.room, body.bedId)) return sendJson(response, 400, { error: 'Bitte einen gültigen Bettplatz auswählen.' });
+        if (bedIsOccupied(body.roomId, body.bedId, patient.id)) return sendJson(response, 409, { error: 'Dieser Bettplatz ist bereits belegt.' });
+        if (patient.roomId === String(body.roomId) && String(patient.bedId || `${patient.roomId}-1`) === String(body.bedId)) return sendJson(response, 400, { error: 'Der Patient befindet sich bereits auf diesem Bettplatz.' });
+        patient.station = destinationCategory;
+        patient.floor = target.floor.shortName;
+        patient.bed = bedDisplayName(target.room, body.bedId);
+        patient.bedId = String(body.bedId);
+        patient.roomId = String(body.roomId);
+        patient.destinationCategory = destinationCategory;
+        patient.events.unshift({ type: 'Verlegung', text: `Verlegt nach ${patient.station}, Raum ${patient.bed}`, at: now });
+      } else if (body.type === 'consult') {
+        const consult = { id: id(), specialty: requiredText(body.specialty, 'Fachbereich', 100), reason: requiredText(body.reason, 'Fragestellung', 1000), status: 'Angefragt', at: now };
+        patient.consults.unshift(consult);
+        patient.events.unshift({ type: 'Konsil', text: `Konsil ${consult.specialty}: ${consult.reason}`, at: now });
+      } else if (body.type === 'surgery') {
+        const surgery = { id: id(), procedure: requiredText(body.procedure, 'Eingriff', 150), scheduledAt: requiredText(body.scheduledAt, 'OP-Termin', 80), status: 'Geplant', documentation: '', at: now };
+        patient.surgeries.unshift(surgery);
+        patient.events.unshift({ type: 'OP geplant', text: `${surgery.procedure} · ${surgery.scheduledAt}`, at: now });
+      } else if (body.type === 'document-surgery') {
+        const surgery = patient.surgeries.find((item) => item.id === body.surgeryId);
+        if (!surgery) return sendJson(response, 404, { error: 'OP-Eintrag nicht gefunden.' });
+        surgery.status = 'Dokumentiert';
+        surgery.documentation = requiredText(body.documentation, 'OP-Dokumentation', 4000);
+        surgery.completedAt = now;
+        patient.events.unshift({ type: 'OP dokumentiert', text: surgery.procedure, at: now });
+      } else if (body.type === 'discharge') {
+        if (patient.status !== 'Stationär') return sendJson(response, 409, { error: 'Der Patient ist bereits entlassen.' });
+        const treatingDoctor = store.users.find((account) => account.id === body.treatingDoctorUserId && account.role === 'klinik');
+        if (!treatingDoctor) return sendJson(response, 400, { error: 'Bitte einen behandelnden Arzt aus dem Klinikteam zuweisen.' });
+        patient.status = 'Entlassen';
+        patient.dischargedAt = now;
+        patient.dischargeNote = String(body.note || body.recommendations || '').slice(0, 2000);
+        patient.documents ||= [];
+        const dischargeLetter = {
+          id: id(), type: 'Entlassungsbrief', title: `Entlassungsbrief · ${patient.lastName}, ${patient.firstName}`,
+          recipient: String(body.recipient || 'Weiterbehandelnde Stelle').slice(0, 160),
+          diagnosis: String(body.diagnosis || '').slice(0, 3000), findings: String(body.findings || '').slice(0, 3000),
+          treatment: String(body.treatment || '').slice(0, 5000), course: String(body.course || body.note || '').slice(0, 5000),
+          recommendations: String(body.recommendations || '').slice(0, 4000), status: 'Entwurf',
+          createdByUserId: user.id, createdByName: user.displayName,
+          treatingDoctorUserId: treatingDoctor.id, treatingDoctorName: treatingDoctor.displayName,
+          createdAt: now, updatedAt: now,
+        };
+        patient.documents.unshift(dischargeLetter);
+        patient.events.unshift({ type: 'Entlassungsbrief erstellt', text: `${dischargeLetter.title} · Entwurf`, at: now });
+        patient.events.unshift({ type: 'Entlassung', text: patient.dischargeNote || `Entlassen durch ${user.displayName}`, at: now });
+      } else {
+        return sendJson(response, 400, { error: 'Unbekannte Patientenaktion.' });
+      }
+    }
+    patient.updatedAt = new Date().toISOString();
+    await persist();
+    return sendJson(response, 200, patient);
+  }
+
+  if (route === '/api/staff' && method === 'GET') {
+    if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    return sendJson(response, 200, store.staff);
+  }
+
+  if (route === '/api/staff' && method === 'POST') {
+    if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const body = await readBody(request);
+    if (!departments.includes(body.department)) return sendJson(response, 400, { error: 'Ungültige Abteilung.' });
+    if (!departmentRoles[body.department]?.includes(body.role)) return sendJson(response, 400, { error: 'Die Position passt nicht zur Abteilung.' });
+    const person = {
+      id: id(), name: requiredText(body.name, 'Name', 120), role: requiredText(body.role, 'Position', 100),
+      department: requiredText(body.department, 'Abteilung', 100), discord: String(body.discord || ''), status: 'Aktiv',
+      actions: [{ type: 'Einstellung', text: 'In die Personalliste aufgenommen.', at: new Date().toISOString(), by: user.displayName }],
+    };
+    store.staff.unshift(person);
+    await persist();
+    return sendJson(response, 201, person);
+  }
+
+  const staffMatch = route.match(/^\/api\/staff\/([^/]+)\/actions$/);
+  if (staffMatch && method === 'POST') {
+    if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const person = store.staff.find((item) => item.id === staffMatch[1]);
+    if (!person) return sendJson(response, 404, { error: 'Personalakte nicht gefunden.' });
+    const body = await readBody(request);
+    if (!['Beförderung', 'Abmahnung', 'Entlassung', 'Versetzung'].includes(body.type)) return sendJson(response, 400, { error: 'Ungültige Personalmaßnahme.' });
+    if (body.type === 'Entlassung' && person.status === 'Ausgeschieden') {
+      return sendJson(response, 400, { error: 'Diese Person wurde bereits entlassen.' });
+    }
+    if (body.type === 'Beförderung' || body.type === 'Versetzung') {
+      person.role = requiredText(body.role, 'Neue Position', 100);
+      if (body.department) person.department = String(body.department).slice(0, 100);
+      if (!departments.includes(person.department)) return sendJson(response, 400, { error: 'Ungültige Abteilung.' });
+      if (!departmentRoles[person.department]?.includes(person.role)) return sendJson(response, 400, { error: 'Die Position passt nicht zur Abteilung.' });
+    }
+    if (body.type === 'Entlassung') person.status = 'Ausgeschieden';
+    person.actions.unshift({ type: body.type, text: requiredText(body.note, 'Begründung / Vermerk', 2000), at: new Date().toISOString(), by: user.displayName });
+    await persist();
+    return sendJson(response, 200, person);
+  }
+
+  if (route === '/api/users' && method === 'GET') {
+    if (user.role !== 'admin') return sendJson(response, 403, { error: 'Nur die Administration darf Benutzerkonten verwalten.' });
+    return sendJson(response, 200, store.users.map(publicUser));
+  }
+
+  if (route === '/api/users' && method === 'POST') {
+    if (user.role !== 'admin') return sendJson(response, 403, { error: 'Nur die Administration darf Benutzerkonten verwalten.' });
+    const body = await readBody(request);
+    const username = requiredText(body.username, 'Benutzername', 40).toLowerCase();
+    if (username.length < 3 || store.users.some((entry) => entry.username === username)) {
+      return sendJson(response, 400, { error: 'Benutzername muss mindestens 3 Zeichen lang und eindeutig sein.' });
+    }
+    if (typeof body.password !== 'string' || body.password.length < 12) return sendJson(response, 400, { error: 'Das Passwort muss mindestens 12 Zeichen lang sein.' });
+    if (!['personal', 'klinik'].includes(body.role)) return sendJson(response, 400, { error: 'Ungültige Rolle.' });
+    const account = {
+      id: id(), username, displayName: requiredText(body.displayName, 'Anzeigename', 80), role: body.role,
+      ...hashPassword(body.password), createdAt: new Date().toISOString(),
+    };
+    store.users.push(account);
+    await persist();
+    return sendJson(response, 201, publicUser(account));
+  }
+
+  return sendJson(response, 404, { error: 'API-Endpunkt nicht gefunden.' });
+}
+
+const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
+
+async function handleRequest(request, response) {
+  const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
+  try {
+    if (url.pathname.startsWith('/api/')) return await handleApi(request, response, url);
+    const requestedPath = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+    if (requestedPath === '/floorplans.json') return sendJson(response, 404, { error: 'Seite nicht gefunden.' });
+    const filePath = path.resolve(PUBLIC_DIR, `.${requestedPath}`);
+    if (!filePath.startsWith(`${PUBLIC_DIR}${path.sep}`)) return sendJson(response, 403, { error: 'Zugriff verweigert.' });
+    const contents = await fs.readFile(filePath);
+    response.writeHead(200, { 'Content-Type': mimeTypes[path.extname(filePath)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
+    return response.end(contents);
+  } catch (error) {
+    if (error.code === 'ENOENT') return sendJson(response, 404, { error: 'Seite nicht gefunden.' });
+    console.error(error);
+    return sendJson(response, 400, { error: error.message || 'Die Anfrage konnte nicht verarbeitet werden.' });
+  }
+}
+
+loadStore().then(async () => {
+  await archiveExpiredDocuments();
+  const server = http.createServer(handleRequest);
+  server.listen(PORT, HOST, () => {
+    console.log(`UKF Fichtenried läuft auf http://${HOST}:${PORT}`);
+    if (!process.env.DISCORD_WEBHOOK_URL) console.log('DISCORD_WEBHOOK_URL ist nicht gesetzt; Bewerbungen werden lokal gespeichert.');
+  });
+  const archiveTimer = setInterval(() => archiveExpiredDocuments().catch((error) => console.error('Dokumentenarchivierung fehlgeschlagen:', error)), 60_000);
+  archiveTimer.unref();
+}).catch((error) => {
+  console.error('Datenbank konnte nicht geladen werden:', error);
+  process.exitCode = 1;
+});

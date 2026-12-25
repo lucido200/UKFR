@@ -1,0 +1,12 @@
+{
+  "name": "ukf-fichtenried-portal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bewerbungs- und Klinikverwaltung für das Universitätsklinikum Fichtenried",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

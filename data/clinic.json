@@ -1,0 +1,121 @@
+{
+  "users": [
+    {
+      "id": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+      "username": "admin",
+      "displayName": "admin",
+      "role": "admin",
+      "salt": "7b18ed683acda974da277d6e5333c5ee",
+      "hash": "c73e3c0afe4fe638d740ec13e2be39a40204fd6b473106d5a64795c3e3e88e857bae66234b5bbc9061f8cab1d58ae2909c853007bce71d8b9ad16bd6ad3d0e7f",
+      "createdAt": "2026-12-25T20:43:10.796Z"
+    },
+    {
+      "id": "0b29f3b7-210f-4363-a911-38fa54fe1e6f",
+      "username": "penis",
+      "displayName": "penis",
+      "role": "klinik",
+      "salt": "4e45cb7c46d859629ba39af251a6ebd5",
+      "hash": "b66aae381db13309505a5904e6379baec787a47bd386a4dedd27d5f972222551bd533e778a9602c56117e02945e09c17a711ac25544962178c05ed45393b8cf1",
+      "createdAt": "2026-12-25T23:23:43.765Z"
+    }
+  ],
+  "applications": [],
+  "patients": [
+    {
+      "id": "ad4e0396-626c-479e-9c2b-0a144bacf2b6",
+      "firstName": "Testo",
+      "lastName": "Testonis",
+      "dob": "2000-01-01",
+      "gender": "Männlich",
+      "insurance": "FGK 0001",
+      "bloodType": "0-",
+      "allergies": "Propofol",
+      "emergencyName": "Testina Testonis",
+      "emergencyPhone": "0800 123456789",
+      "emergencyRelation": "Frau",
+      "station": "Notaufnahme",
+      "bed": "A-04",
+      "status": "Entlassen",
+      "vitals": {
+        "bloodPressure": "120/80",
+        "pulse": "80",
+        "temperature": "36,8",
+        "oxygen": "99"
+      },
+      "consults": [],
+      "surgeries": [
+        {
+          "id": "19f7b86c-7e04-4bc9-b91e-07739bbd9697",
+          "procedure": "xy",
+          "scheduledAt": "2026-12-26T00:18",
+          "status": "Geplant",
+          "documentation": "",
+          "at": "2026-12-25T23:18:49.524Z"
+        }
+      ],
+      "events": [
+        {
+          "type": "Entlassung",
+          "text": "Entlassen durch penis",
+          "at": "2026-12-25T23:24:03.497Z"
+        },
+        {
+          "type": "Entlassungsbrief erstellt",
+          "text": "Entlassungsbrief · Testonis, Testo · Entwurf",
+          "at": "2026-12-25T23:24:03.497Z"
+        },
+        {
+          "type": "OP geplant",
+          "text": "xy · 2026-12-26T00:18",
+          "at": "2026-12-25T23:18:49.524Z"
+        },
+        {
+          "type": "Akte aktualisiert",
+          "text": "Stammdaten aktualisiert durch admin",
+          "at": "2026-12-25T20:48:16.708Z"
+        },
+        {
+          "type": "Aufnahme",
+          "text": "Aufgenommen durch admin",
+          "at": "2026-12-25T20:48:09.596Z"
+        }
+      ],
+      "createdAt": "2026-12-25T20:48:09.596Z",
+      "updatedAt": "2026-12-25T23:24:03.497Z",
+      "vitalsHistory": [],
+      "documents": [
+        {
+          "id": "ed946bd8-2a21-4189-a4fd-717eee3b30e9",
+          "type": "Entlassungsbrief",
+          "title": "Entlassungsbrief · Testonis, Testo",
+          "recipient": "Weiterbehandelnde Stelle",
+          "diagnosis": "",
+          "findings": "",
+          "treatment": "",
+          "course": "",
+          "recommendations": "",
+          "status": "Entwurf",
+          "createdByUserId": "0b29f3b7-210f-4363-a911-38fa54fe1e6f",
+          "createdByName": "penis",
+          "treatingDoctorUserId": "0b29f3b7-210f-4363-a911-38fa54fe1e6f",
+          "treatingDoctorName": "penis",
+          "createdAt": "2026-12-25T23:24:03.497Z",
+          "updatedAt": "2026-12-25T23:24:03.497Z"
+        }
+      ],
+      "diagnoses": [],
+      "rescueMedications": [],
+      "rescueProtocol": {
+        "x": "",
+        "a": "",
+        "b": "",
+        "c": "",
+        "d": "",
+        "e": ""
+      },
+      "dischargedAt": "2026-12-25T23:24:03.497Z",
+      "dischargeNote": ""
+    }
+  ],
+  "staff": []
+}
