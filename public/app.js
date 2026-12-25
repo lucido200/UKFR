@@ -17,6 +17,7 @@ const state = {
   activePatient: null,
   query: '',
   statusFilter: 'Alle',
+  patientDetailTab: 'akte',
 };
 
 const roleLabels = { admin: 'Klinikleitung', personal: 'Personalverwaltung', klinik: 'Klinikteam' };
@@ -59,6 +60,64 @@ const departmentRoles = {
     'Medizinische/-r Technolog/-in für Radiologie',
     'Medizinische/-r Fachangestellte/-r',
   ],
+};
+const opReportTemplates = {
+  'Thoraxdrainage': {
+    title: 'Thoraxdrainage',
+    diagnosis: 'Pneumothorax / Hamatothorax',
+    findings: 'Indikation: ...\nLokalisation: ...\nZugang: Monaldi-/Basiserhebung',
+    treatment: 'Aseptische Vorbereitung und Lokalanästhesie.\nEinbringen der Thoraxdrainage unter sicherer Technik.\nPositionierung und Anschluss an das Drainagesystem.',
+    course: 'Unauffällige Entlastung. Kontrollierte Lage. Keine akuten Komplikationen.',
+  },
+  'Osteosynthese': {
+    title: 'Osteosynthese',
+    diagnosis: 'Fraktur',
+    findings: 'Betroffener Knochen:\nFrakturtyp:\nRepositionszustand:',
+    treatment: 'Offene Reposition und anatomische Osteosynthese.\nImplantat: ...\nDurchblutung, Sensibilität und Beweglichkeit geprüft.',
+    course: 'Stabile Osteosynthese. Keine akute Komplikation. Bildkontrolle empfohlen.',
+  },
+  'Appendektomie': {
+    title: 'Appendektomie',
+    diagnosis: 'Akute Appendizitis',
+    findings: 'Zugangsweg: ...\nAppendixbefund:\nPeritoneale Auffälligkeiten:',
+    treatment: 'Offene/laparoskopische Appendektomie.\nMesenteriale Gefäße kontrolliert versorgt.\nWund-/Portlavage und Verschluss.',
+    course: 'Regulärer perioperativer Verlauf. Keine akute Komplikation.',
+  },
+  'Cholezystektomie': {
+    title: 'Cholezystektomie',
+    diagnosis: 'Symptomatische Cholezystolithiasis',
+    findings: 'Gallenblasenbefund:\nAuffälligkeiten am Gallengang:\nZugangsweg:',
+    treatment: 'Laparoskopische/offene Cholezystektomie.\nKritische Ansicht dokumentiert.\nResekttate geborgen und Wunde verschlossen.',
+    course: 'Unauffälliger OP-Verlauf. Keine akute Komplikation.',
+  },
+  'Wundrevision / Débridement': {
+    title: 'Wundrevision / Débridement',
+    diagnosis: 'Wunde / infiziertes Weichgewebe',
+    findings: 'Lokalisation:\nTiefe:\nInfektzeichen:\nGewebequalität:',
+    treatment: 'Anästhesie: ...\nAseptische Reinigung, Débridement devitalen Gewebes und Spülung.\nDrainage/Verband: ...',
+    course: 'Revisionsbedürftige Wunde. Nachkontrolle vorgesehen.',
+  },
+  'Explorative Laparotomie': {
+    title: 'Explorative Laparotomie',
+    diagnosis: 'Akutes Abdomen',
+    findings: 'Befund Cavitas:\nLeber:\nMilz:\nDarm:\nKleinbecken:\nSonstige Auffälligkeiten:',
+    treatment: 'Zugang:\nIntraabdominelle Befunderhebung.\nDurchgeführte Maßnahmen:\nAbschlusslavage und Verschluss.',
+    course: 'Perioperativ stabil. Nachsorge und Kontrollen vorgesehen.',
+  },
+  'Kreuzbandplastik': {
+    title: 'Kreuzbandplastik',
+    diagnosis: 'Kreuzbandruptur',
+    findings: 'Betroffene Seite:\nBegleitverletzungen:\nArthroskopischer Befund:',
+    treatment: 'Arthroskopische Kreuzbandplastik.\nGraft:\nFixation femoral/tibial:\nPrüfung der Führung.',
+    course: 'Stabile Führung. Keine akute Komplikation. Bewegungsschema beachten.',
+  },
+  'Sonstige Operation': {
+    title: 'OP-Bericht',
+    diagnosis: '',
+    findings: 'Indikation:\nLagerung:\nZugang:\nIntraoperativer Befund:',
+    treatment: 'Anästhesie:\nOperatives Vorgehen:\nVerwendete Materialien:\nDrainagen:',
+    course: 'Perioperativ stabil.\nOperateur:\nErstversorgung/Nachsorge:',
+  },
 };
 const navigation = [
   { id: 'dashboard', label: 'Übersicht', symbol: '⌂', roles: ['admin', 'personal', 'klinik'] },
@@ -493,7 +552,14 @@ function patientDetail(patient) {
   const content = `<div class="record-grid"><div class="info-cell"><small>Aufenthalt</small><strong>${escapeHtml(location)}</strong></div><div class="info-cell"><small>Status</small><strong>${escapeHtml(patient.status)}${patient.dischargedAt ? ` · ${formatDate(patient.dischargedAt)}` : ''}</strong></div></div>${allergy}<h3 class="section-title">Aufnahmegrund</h3>${admissionContext}<h3 class="section-title">Diagnosen und Verdachtsdiagnosen</h3><div class="history-list">${diagnoses}</div><button class="button small secondary" type="button" data-action="add-diagnosis">Diagnose dokumentieren</button><h3 class="section-title">Vitalwerte</h3>${medicalItems}<h3 class="section-title">Vitalverlauf</h3>${vitalTrend}<h3 class="section-title">Notfallkontakte und Angehörige</h3><div class="record-grid"><div class="info-cell"><small>Kontaktperson</small><strong>${escapeHtml(patient.emergencyName || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Beziehung und Telefon</small><strong>${escapeHtml([patient.emergencyRelation, patient.emergencyPhone].filter(Boolean).join(' · ') || 'Nicht angegeben')}</strong></div></div><div class="modal-actions">${patient.status === 'Stationär' ? `<button class="button small" type="button" data-patient-action="transfer">Verlegen</button><button class="button small secondary" type="button" data-patient-action="consult">Konsil anfragen</button><button class="button small secondary" type="button" data-patient-action="surgery">OP planen</button><button class="button small danger" type="button" data-patient-action="discharge">Entlassen</button>` : ''}<button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div><h3 class="section-title">Akte bearbeiten</h3>${editForm}<h3 class="section-title">Konsile</h3><div class="history-list">${consults}</div><h3 class="section-title">Operationen</h3><div class="history-list">${surgeries}</div><h3 class="section-title">Dokumente</h3>${documents}<h3 class="section-title">Akte · Verlauf</h3><div class="history-list">${events.map((event) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(event.type)}</strong><span>${escapeHtml(event.text)}</span><small>${formatDate(event.at, true)}</small></div></div>`).join('')}</div>`;
   const rescueSection = `<h3 class="section-title">Rettungsdienstprotokoll · xABCDE</h3>${rescueProtocolMarkup(patient)}`;
   const contentWithRescue = content.replace('<h3 class="section-title">Notfallkontakte und Angehörige</h3>', `${rescueSection}<h3 class="section-title">Notfallkontakte und Angehörige</h3>`);
-  modal(`${escapeHtml(patient.lastName)}, ${escapeHtml(patient.firstName)}`, contentWithRescue, false, 'Patientenakte');
+  const tabBar = `<div class="floor-tabs patient-detail-tabs" role="tablist" aria-label="Akte"><button type="button" class="floor-tab ${state.patientDetailTab === 'akte' ? 'active' : ''}" data-patient-detail-tab="akte" role="tab">Akte</button><button type="button" class="floor-tab ${state.patientDetailTab === 'operationen' ? 'active' : ''}" data-patient-detail-tab="operationen" role="tab">Operationen</button><button type="button" class="floor-tab ${state.patientDetailTab === 'dokumente' ? 'active' : ''}" data-patient-detail-tab="dokumente" role="tab">Dokumente</button></div>`;
+  let tabContent = contentWithRescue;
+  if (state.patientDetailTab === 'operationen') {
+    tabContent = `<h3 class="section-title">Operationen</h3><div class="history-list">${surgeries}</div><button class="button small" type="button" data-action="create-op-report">Spontane Operation dokumentieren</button>`;
+  } else if (state.patientDetailTab === 'dokumente') {
+    tabContent = `<h3 class="section-title">Dokumente</h3>${documents}`;
+  }
+  modal(`${escapeHtml(patient.lastName)}, ${escapeHtml(patient.firstName)}`, `${tabBar}${tabContent}`, false, 'Patientenakte');
 }
 
 function vitalChart(patient, metric) {
@@ -540,11 +606,12 @@ function vitalsHistoryMarkup(patient) {
 
 function patientDocumentsMarkup(patient) {
   const documents = patient.documents || [];
-  if (!documents.length) return '<div class="hint">Noch keine Dokumente in dieser Patientenakte.</div>';
-  return `<div class="patient-document-list">${documents.map((document) => {
+  const actions = `<div class="modal-actions" style="margin-bottom:12px"><button class="button small" type="button" data-action="create-op-report">OP-Bericht erstellen</button><button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div>`;
+  if (!documents.length) return `${actions}<div class="hint">Noch keine Dokumente in dieser Patientenakte.</div>`;
+  return `${actions}<div class="patient-document-list">${documents.map((document) => {
     const canEdit = document.status === 'Entwurf' && !document.archivedAt && [document.createdByUserId, document.treatingDoctorUserId].includes(state.user.id);
     const canApprove = document.status === 'Entwurf' && !document.archivedAt && state.user.role === 'klinik' && document.treatingDoctorUserId === state.user.id;
-    const canPrint = document.status === 'Freigegeben' || (document.status === 'Archiviert' && document.statusBeforeArchive === 'Freigegeben');
+    const canPrint = document.type === 'OP-Bericht' || document.status === 'Freigegeben' || (document.status === 'Archiviert' && document.statusBeforeArchive === 'Freigegeben');
     const deleteDate = document.archivedAt ? new Date(document.archivedAt) : null;
     if (deleteDate) deleteDate.setMonth(deleteDate.getMonth() + 4);
     const retention = document.status === 'Archiviert' ? `<small>Archiviert ${formatDate(document.archivedAt)} · Löschung am ${formatDate(deleteDate)}</small>` : `<small>${document.treatingDoctorName ? `Behandelnd: ${escapeHtml(document.treatingDoctorName)} · ` : ''}Erstellt ${formatDate(document.createdAt, true)}</small>`;
@@ -567,16 +634,34 @@ async function openDocumentForm(patient, document = null) {
   modal(document ? 'Arztbrief-Entwurf bearbeiten' : 'Arztbrief erstellen', `<form id="${formId}" class="inline-form" ${document ? `data-document-id="${document.id}"` : ''}>${fields}<div class="notice-strip">Der Brief wird als Entwurf gespeichert. Erst der zugewiesene Arzt kann ihn freigeben. Danach kann er über den Browser als PDF gespeichert oder gedruckt werden.</div><div class="modal-actions"><button class="button" type="submit">${document ? 'Entwurf speichern' : 'Entwurf anlegen'}</button></div></form>`, false, 'Patientendokument');
 }
 
+function openOpReportForm(patient, surgery = null) {
+  const templateNames = Object.keys(opReportTemplates);
+  const initial = opReportTemplates[templateNames[0]];
+  const fields = `${field('Vorlage', 'template', { required: true, value: templateNames[0], choices: templateNames })}${field('OP-Bezeichnung', 'title', { required: true, value: surgery?.procedure || initial.title })}${field('Datum und Uhrzeit', 'performedAt', { type: 'datetime-local', value: toLocalDateTime(surgery?.completedAt || surgery?.scheduledAt) })}${field('Operateur/-in', 'surgeon', { value: state.user.displayName })}${field('Assistenz', 'assistant')}${field('Anästhesie', 'anesthesia', { choices: ['Allgemeinanästhesie', 'Spinalanästhesie', 'Lokalanästhesie', 'Regionalanästhesie', 'Keine Angabe'] })}${field('Diagnose / Indikation', 'diagnosis', { value: initial.diagnosis, required: true, type: 'textarea', full: true })}${field('Operationsbefund', 'findings', { value: initial.findings, type: 'textarea', full: true })}${field('Durchführung', 'treatment', { value: initial.treatment, required: true, type: 'textarea', full: true })}${field('Verlauf / Nachsorge', 'course', { value: initial.course, type: 'textarea', full: true })}`;
+  modal('OP-Bericht erstellen', `<form id="op-report-form" class="inline-form" ${surgery ? `data-surgery-id="${surgery.id}"` : ''}>${fields}<div class="notice-strip">Der Bericht wird im Dokumentenbereich der Patientenakte gespeichert und kann direkt als PDF gedruckt werden.</div><div class="modal-actions"><button class="button" type="submit">OP-Bericht speichern</button></div></form>`, false, 'Operationsbericht');
+}
+
+function toLocalDateTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const timezoneOffset = date.getTimezoneOffset() * 60000;
+  return new Date(date.getTime() - timezoneOffset).toISOString().slice(0, 16);
+}
+
 function printPatientDocument(patient, document) {
   if (!(document.status === 'Freigegeben' || (document.status === 'Archiviert' && document.statusBeforeArchive === 'Freigegeben'))) {
-    showToast('Als PDF kann nur ein freigegebener Brief ausgegeben werden.', true);
+    showToast('Als PDF kann nur ein freigegebenes Dokument ausgegeben werden.', true);
     return;
   }
   const printWindow = window.open('', '_blank');
   if (!printWindow) { showToast('Bitte Pop-ups für den PDF-Druck erlauben.', true); return; }
   const section = (title, text) => text ? `<section><h2>${title}</h2><p>${escapeHtml(text).replace(/\n/g, '<br>')}</p></section>` : '';
   const vitals = patient.vitals || {};
-  printWindow.document.write(`<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${escapeHtml(document.title)}</title><style>body{max-width:780px;margin:48px auto;padding:0 36px;color:#1c2921;font:14px/1.55 Georgia,serif}header{border-bottom:2px solid #168153;padding-bottom:18px;margin-bottom:28px}h1{font-size:26px;margin:0 0 8px}h2{font:700 13px Arial,sans-serif;border-bottom:1px solid #dce5dd;padding-bottom:5px;margin:24px 0 8px}.meta{color:#5e6d62;font:12px Arial,sans-serif}.patient{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px;padding:14px;background:#f2f6f1}.draft{color:#9b3d2e;font:700 12px Arial,sans-serif}.signature{margin-top:50px;border-top:1px solid #65756a;width:260px;padding-top:8px;font:12px Arial,sans-serif}@media print{body{margin:0 auto;padding:20mm 12mm}.no-print{display:none}}</style></head><body><header><div class="meta">Universitätsklinikum Fichtenried · ${document.type === 'Entlassungsbrief' ? 'Entlassungsbrief' : 'Ärztlicher Bericht'}</div><h1>${escapeHtml(document.title)}</h1><div class="meta">An: ${escapeHtml(document.recipient)} · Freigegeben am ${formatDate(document.approvedAt, true)}</div></header><div class="patient"><div><strong>Patient</strong><br>${escapeHtml(patient.firstName)} ${escapeHtml(patient.lastName)}</div><div><strong>Geburtsdatum</strong><br>${escapeHtml(patient.dob || 'Nicht angegeben')}</div><div><strong>Blutgruppe</strong><br>${escapeHtml(patient.bloodType || 'Nicht angegeben')}</div><div><strong>Allergien</strong><br>${escapeHtml(patient.allergies || 'Keine dokumentiert')}</div><div><strong>Vitalwerte</strong><br>RR ${escapeHtml(vitals.bloodPressure || '–')} · Puls ${escapeHtml(vitals.pulse || '–')} · Temp. ${escapeHtml(vitals.temperature || '–')} · SpO₂ ${escapeHtml(vitals.oxygen || '–')}</div></div>${section('Diagnose(n)', document.diagnosis)}${section('Befunde', document.findings)}${section('Behandlungen und Maßnahmen', document.treatment)}${section('Klinischer Verlauf', document.course)}${section('Empfehlungen und Nachsorge', document.recommendations)}<div class="signature">${escapeHtml(document.treatingDoctorName)}<br>Behandelnder Arzt · elektronisch freigegeben</div><p class="meta">Erstellt am ${formatDate(document.createdAt, true)} · Dieses Dokument enthält vertrauliche Patientendaten.</p><script>window.addEventListener('load',()=>setTimeout(()=>window.print(),200));</script></body></html>`);
+  const opMeta = document.type === 'OP-Bericht'
+    ? `<div class="meta">Vorlage: ${escapeHtml(document.template)} · Durchführung: ${formatDate(document.performedAt, true)} · Operateur/-in: ${escapeHtml(document.surgeon)} · Assistenz: ${escapeHtml(document.assistant || 'Nicht angegeben')} · Anästhesie: ${escapeHtml(document.anesthesia || 'Nicht angegeben')}</div>`
+    : `<div class="meta">An: ${escapeHtml(document.recipient)} · Freigegeben am ${formatDate(document.approvedAt, true)}</div>`;
+  printWindow.document.write(`<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${escapeHtml(document.title)}</title><style>body{max-width:780px;margin:48px auto;padding:0 36px;color:#1c2921;font:14px/1.55 Georgia,serif}header{border-bottom:2px solid #168153;padding-bottom:18px;margin-bottom:28px}h1{font-size:26px;margin:0 0 8px}h2{font:700 13px Arial,sans-serif;border-bottom:1px solid #dce5dd;padding-bottom:5px;margin:24px 0 8px}.meta{color:#5e6d62;font:12px Arial,sans-serif}.patient{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px;padding:14px;background:#f2f6f1}.signature{margin-top:50px;border-top:1px solid #65756a;width:260px;padding-top:8px;font:12px Arial,sans-serif}@media print{body{margin:0 auto;padding:20mm 12mm}.no-print{display:none}}</style></head><body><header><div class="meta">Universitätsklinikum Fichtenried · ${document.type === 'OP-Bericht' ? 'Operationsbericht' : document.type === 'Entlassungsbrief' ? 'Entlassungsbrief' : 'Ärztlicher Bericht'}</div><h1>${escapeHtml(document.title)}</h1>${opMeta}</header><div class="patient"><div><strong>Patient</strong><br>${escapeHtml(patient.firstName)} ${escapeHtml(patient.lastName)}</div><div><strong>Geburtsdatum</strong><br>${escapeHtml(patient.dob || 'Nicht angegeben')}</div><div><strong>Blutgruppe</strong><br>${escapeHtml(patient.bloodType || 'Nicht angegeben')}</div><div><strong>Allergien</strong><br>${escapeHtml(patient.allergies || 'Keine dokumentiert')}</div><div><strong>Vitalwerte</strong><br>RR ${escapeHtml(vitals.bloodPressure || '–')} · Puls ${escapeHtml(vitals.pulse || '–')} · Temp. ${escapeHtml(vitals.temperature || '–')} · SpO₂ ${escapeHtml(vitals.oxygen || '–')}</div></div>${section(document.type === 'OP-Bericht' ? 'Diagnose / Indikation' : 'Diagnose(n)', document.diagnosis)}${section(document.type === 'OP-Bericht' ? 'Operationsbefund' : 'Befunde', document.findings)}${section(document.type === 'OP-Bericht' ? 'Durchführung' : 'Behandlungen und Maßnahmen', document.treatment)}${section(document.type === 'OP-Bericht' ? 'Verlauf und Nachsorge' : 'Klinischer Verlauf', document.course)}${section('Empfehlungen und Nachsorge', document.recommendations)}<div class="signature">${escapeHtml(document.treatingDoctorName || document.surgeon || document.createdByName)}<br>${document.type === 'OP-Bericht' ? 'Operateur/-in · elektronisch dokumentiert' : 'Behandelnder Arzt · elektronisch freigegeben'}</div><p class="meta">Erstellt am ${formatDate(document.createdAt, true)} · Dieses Dokument enthält vertrauliche Patientendaten.</p><script>window.addEventListener('load',()=>setTimeout(()=>window.print(),200));</script></body></html>`);
   printWindow.document.close();
   printWindow.focus();
 }
@@ -707,6 +792,24 @@ async function submitForm(form) {
     render();
     patientDetail(patient);
     showToast('Arztbrief wurde als Entwurf gespeichert.');
+  } else if (form.id === 'op-report-form') {
+    const patient = state.patients.find((item) => item.id === state.activePatient);
+    const document = await api(`/api/patients/${patient.id}/documents`, { method: 'POST', body: { ...data, type: 'OP-Bericht', surgeryId: form.dataset.surgeryId || '' } });
+    patient.documents ||= [];
+    patient.documents.unshift(document);
+    patient.events.unshift({ type: 'OP-Bericht erstellt', text: document.title, at: document.createdAt });
+    if (form.dataset.surgeryId) {
+      const surgery = patient.surgeries?.find((item) => item.id === form.dataset.surgeryId);
+      if (surgery) {
+        surgery.status = 'Dokumentiert';
+        surgery.documentation = data.treatment;
+        surgery.completedAt ||= data.performedAt;
+      }
+    }
+    document.querySelector('#modal-root').innerHTML = '';
+    render();
+    patientDetail(patient);
+    showToast('OP-Bericht wurde gespeichert.');
   } else if (form.id === 'document-edit-form') {
     const patient = state.patients.find((item) => item.id === state.activePatient);
     const document = patient.documents.find((item) => item.id === form.dataset.documentId);
@@ -743,6 +846,13 @@ async function submitForm(form) {
 }
 
 app.addEventListener('click', async (event) => {
+  const patientTab = event.target.closest('[data-patient-detail-tab]');
+  if (patientTab) {
+    state.patientDetailTab = patientTab.dataset.patientDetailTab;
+    const patient = state.patients.find((item) => item.id === state.activePatient);
+    if (patient) patientDetail(patient);
+    return;
+  }
   const destinationBed = event.target.closest('[data-destination-bed]');
   if (destinationBed) {
     state.selectedRoomId = destinationBed.dataset.roomId;
@@ -827,6 +937,9 @@ app.addEventListener('click', async (event) => {
     else if (action === 'create-letter') {
       const patient = state.patients.find((item) => item.id === state.activePatient);
       if (patient) await openDocumentForm(patient);
+    } else if (action === 'create-op-report') {
+      const patient = state.patients.find((item) => item.id === state.activePatient);
+      if (patient) openOpReportForm(patient);
     } else if (action === 'add-diagnosis') {
       diagnosisForm();
     } else if (action === 'add-rescue-medication') {
@@ -864,7 +977,7 @@ app.addEventListener('click', async (event) => {
   if (surgeryButton) {
     const patient = state.patients.find((item) => item.id === state.activePatient);
     const surgery = patient?.surgeries.find((item) => item.id === surgeryButton.dataset.documentSurgery);
-    if (surgery) modal('OP dokumentieren', `<form id="surgery-document-form" class="inline-form" data-surgery-id="${surgery.id}">${field('Operationsbericht', 'documentation', { required: true, type: 'textarea', full: true, placeholder: 'Befund, Verlauf, Maßnahmen und Nachsorge' })}<div class="modal-actions"><button class="button" type="submit">Dokumentation abschließen</button></div></form>`, true, 'Operationsbereich');
+    if (surgery) openOpReportForm(patient, surgery);
   }
 });
 
@@ -915,6 +1028,16 @@ app.addEventListener('submit', async (event) => {
 });
 
 app.addEventListener('change', async (event) => {
+  if (event.target.name === 'template' && event.target.closest('#op-report-form')) {
+    const template = opReportTemplates[event.target.value];
+    if (!template) return;
+    const form = event.target.closest('form');
+    form.elements.title.value = template.title;
+    form.elements.diagnosis.value = template.diagnosis;
+    form.elements.findings.value = template.findings;
+    form.elements.treatment.value = template.treatment;
+    form.elements.course.value = template.course;
+  }
   if (event.target.name === 'department' && (event.target.closest('#staff-form') || event.target.closest('#staff-action-form'))) {
     const roleSelect = event.target.closest('form')?.querySelector('[name="role"]');
     if (roleSelect) {

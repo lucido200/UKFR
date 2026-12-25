@@ -422,10 +422,49 @@ async function handleApi(request, response, url) {
     if (method === 'GET' && !documentsRoute[2]) return sendJson(response, 200, patient.documents);
     if (method === 'POST' && !documentsRoute[2]) {
       const body = await readBody(request);
-      if (body.type !== 'Arztbrief') return sendJson(response, 400, { error: 'Unbekannter Dokumenttyp.' });
+      if (!['Arztbrief', 'OP-Bericht'].includes(body.type)) return sendJson(response, 400, { error: 'Unbekannter Dokumenttyp.' });
+      const now = new Date().toISOString();
+      if (body.type === 'OP-Bericht') {
+        if (!requiredText(body.title, 'OP-Bezeichnung', 160)) return sendJson(response, 400, { error: 'Bitte die OP-Bezeichnung angeben.' });
+        const treatingDoctor = user.role === 'klinik'
+          ? user
+          : store.users.find((account) => account.role === 'klinik');
+        const document = {
+          id: id(), type: 'OP-Bericht', title: requiredText(body.title, 'OP-Bezeichnung', 160),
+          recipient: 'Patientenakte',
+          template: String(body.template || 'Sonstige Operation').slice(0, 160),
+          performedAt: body.performedAt ? new Date(body.performedAt).toISOString() : now,
+          surgeon: String(body.surgeon || user.displayName).slice(0, 160),
+          assistant: String(body.assistant || '').slice(0, 160),
+          anesthesia: String(body.anesthesia || '').slice(0, 160),
+          diagnosis: String(body.diagnosis || '').slice(0, 3000),
+          findings: String(body.findings || '').slice(0, 3000),
+          treatment: String(body.treatment || '').slice(0, 5000),
+          course: String(body.course || '').slice(0, 5000),
+          recommendations: '',
+          status: 'Freigegeben',
+          approvedAt: now, approvedByUserId: user.id, approvedByName: user.displayName,
+          createdByUserId: user.id, createdByName: user.displayName,
+          treatingDoctorUserId: treatingDoctor?.id || user.id,
+          treatingDoctorName: treatingDoctor?.displayName || user.displayName,
+          surgeryId: String(body.surgeryId || '').slice(0, 100),
+          createdAt: now, updatedAt: now,
+        };
+        patient.documents.unshift(document);
+        patient.events.unshift({ type: 'OP-Bericht erstellt', text: `${document.title} · ${document.surgeon}`, at: now });
+        if (document.surgeryId) {
+          const surgery = patient.surgeries?.find((item) => item.id === document.surgeryId);
+          if (surgery) {
+            surgery.status = 'Dokumentiert';
+            surgery.documentation = document.treatment;
+            surgery.completedAt ||= document.performedAt;
+          }
+        }
+        await persist();
+        return sendJson(response, 201, document);
+      }
       const treatingDoctor = store.users.find((account) => account.id === body.treatingDoctorUserId && account.role === 'klinik');
       if (!treatingDoctor) return sendJson(response, 400, { error: 'Bitte einen behandelnden Arzt aus dem Klinikteam zuweisen.' });
-      const now = new Date().toISOString();
       const document = {
         id: id(), type: 'Arztbrief', title: requiredText(body.title, 'Betreff', 160),
         recipient: requiredText(body.recipient, 'Empfänger', 160),

@@ -156,6 +156,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .floorplan-panel .panel-body { padding: 0; }
 .room-picker { display: grid; gap: 12px; min-width: 0; }
 .floor-tabs { display: flex; gap: 5px; padding: 2px; border: 1px solid #d7e4d8; background: #edf4ed; }
+.patient-detail-tabs { margin-bottom: 18px; }
 .floor-tab { min-width: 74px; min-height: 34px; padding: 0 12px; border: 0; background: transparent; color: #466251; font-size: 11px; font-weight: 700; }
 .floor-tab:hover { background: #e0ecdf; }
 .floor-tab.active { background: var(--forest); color: white; }
