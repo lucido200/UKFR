@@ -90,3 +90,26 @@ test('Eingaben filtern die richtige Liste und behalten den Fokus', () => {
   assert.deepEqual(input.selection, [4, 4]);
   assert.equal(vm.runInContext('state.submissionQueries.applications', context), '');
 });
+
+test('Voranmeldungen verlinken die Akte und zeigen die ausstehende Bettzuweisung', () => {
+  const { context, modalRoot } = createPortal();
+  vm.runInContext(`
+    state.user = { displayName: 'Test', role: 'admin' };
+    state.prearrivals = [{ id: 'vor-1', patientId: 'patient-1', status: 'Neu', codename: 'Unbekannter Patient' }];
+    state.patients = [{
+      id: 'patient-1', prearrivalId: 'vor-1', codename: 'Unbekannter Patient',
+      status: 'Voranmeldung', station: '', floor: '', bed: '', createdAt: new Date().toISOString(),
+      prearrivalDiagnosis: 'Verdacht', prearrivalMedications: 'Medikament',
+      vitals: {}, vitalsHistory: [], diagnoses: [], rescueProtocol: {}, rescueHandoff: { enabled: false },
+      rescueMedications: [], consults: [], surgeries: [], documents: [], events: []
+    }];
+  `, context);
+  assert.match(vm.runInContext('prearrivalsView()', context), /data-open-patient="patient-1"/);
+  assert.match(vm.runInContext('patientsView()', context), /Voranmeldung/);
+  vm.runInContext('patientDetail(state.patients[0])', context);
+  assert.match(modalRoot.innerHTML, /Bettzuweisung steht aus/);
+  assert.match(modalRoot.innerHTML, /data-patient-action="transfer"/);
+  assert.match(modalRoot.innerHTML, /data-prearrival-detail="vor-1"/);
+  assert.match(modalRoot.innerHTML, /Verdacht/);
+  assert.match(modalRoot.innerHTML, /Medikament/);
+});

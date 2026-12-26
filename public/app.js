@@ -555,7 +555,7 @@ function patientTable(patients) {
   if (!patients.length) return '<div class="empty-state"><strong>Keine Patienten gefunden</strong>Ändere die Suche oder nimm einen neuen Patienten auf.</div>';
   return `<div class="table-wrap"><table><thead><tr><th>Patient</th><th>Klasse</th><th>Zielbereich / Raum</th><th>Aufnahme</th><th>Status</th><th></th></tr></thead><tbody>${patients.map((patient) => {
     const patientName = patientDisplayName(patient);
-    return `<tr><td><strong>${escapeHtml(patientName)}</strong><span class="subline">${patient.dob ? `Geb. ${formatDate(patient.dob)}` : patient.codename ? `Deckname: ${escapeHtml(patient.codename)}` : 'Geburtsdatum fehlt'}</span></td><td>${patient.triageCategory ? `<span class="badge alert">${escapeHtml(patient.triageCategory)}</span>` : '<span class="hint">Nicht gesetzt</span>'}</td><td>${escapeHtml(patient.station)}<span class="subline">${patient.floor ? `${escapeHtml(patient.floor)} · ` : ''}${escapeHtml(patient.bed)}</span></td><td>${formatDate(patient.createdAt)}</td><td><span class="badge ${patient.status === 'Entlassen' ? 'warn' : ''}">${escapeHtml(patient.status)}</span></td><td><button class="table-action" type="button" data-open-patient="${patient.id}">Akte öffnen →</button></td></tr>`;
+    return `<tr><td><strong>${escapeHtml(patientName)}</strong><span class="subline">${patient.dob ? `Geb. ${formatDate(patient.dob)}` : patient.codename ? `Deckname: ${escapeHtml(patient.codename)}` : 'Geburtsdatum fehlt'}</span></td><td>${patient.triageCategory ? `<span class="badge alert">${escapeHtml(patient.triageCategory)}</span>` : '<span class="hint">Nicht gesetzt</span>'}</td><td>${escapeHtml(patient.station || 'Noch nicht zugewiesen')}<span class="subline">${patient.floor ? `${escapeHtml(patient.floor)} · ` : ''}${escapeHtml(patient.bed)}</span></td><td>${formatDate(patient.createdAt)}</td><td><span class="badge ${patient.status === 'Entlassen' ? 'warn' : ''}">${escapeHtml(patient.status)}</span></td><td><button class="table-action" type="button" data-open-patient="${patient.id}">Akte öffnen →</button></td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 
@@ -565,7 +565,7 @@ function patientsView() {
     return matchesQuery && (state.statusFilter === 'Alle' || patient.status === state.statusFilter);
   });
   return `${pageHeading('Versorgung', 'Patienten', 'Aufnahmen, Belegungen und Patientenakten.', button('Patient aufnehmen', 'admit-patient', '+'))}
-    <div class="search-row"><input class="search-input" type="search" data-search placeholder="Nach Name, Station oder Bett suchen" value="${escapeHtml(state.query)}"><select class="filter-select" data-status-filter><option ${state.statusFilter === 'Alle' ? 'selected' : ''}>Alle</option><option ${state.statusFilter === 'Stationär' ? 'selected' : ''}>Stationär</option><option ${state.statusFilter === 'Entlassen' ? 'selected' : ''}>Entlassen</option></select></div>
+    <div class="search-row"><input class="search-input" type="search" data-search placeholder="Nach Name, Station oder Bett suchen" value="${escapeHtml(state.query)}"><select class="filter-select" data-status-filter><option ${state.statusFilter === 'Alle' ? 'selected' : ''}>Alle</option><option ${state.statusFilter === 'Voranmeldung' ? 'selected' : ''}>Voranmeldung</option><option ${state.statusFilter === 'Stationär' ? 'selected' : ''}>Stationär</option><option ${state.statusFilter === 'Entlassen' ? 'selected' : ''}>Entlassen</option></select></div>
     ${patientTable(filtered)}`;
 }
 
@@ -786,7 +786,7 @@ function prearrivalsView() {
   const rows = state.prearrivals.length
     ? `<div class="table-wrap"><table><thead><tr><th>Patient</th><th>Rettungsmittel</th><th>Zielbereich</th><th>Übergabe</th><th>Status</th><th></th></tr></thead><tbody>${state.prearrivals.map((item) => {
         const identity = item.codename || [item.firstName, item.lastName].filter(Boolean).join(' ') || 'Unbekannter Patient';
-        return `<tr><td><strong>${escapeHtml(identity)}</strong><span class="subline">${escapeHtml(item.sender || 'Rettungsdienst')}</span></td><td>${escapeHtml(item.unit || 'Nicht angegeben')}</td><td>${escapeHtml(item.destination || 'Nicht angegeben')}</td><td>${formatDate(item.arrivalTime, true)}</td><td><select class="filter-select prearrival-status" data-prearrival-status="${item.id}">${statuses.map((status) => `<option ${item.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></td><td><button class="table-action" type="button" data-prearrival-detail="${item.id}">Details →</button></td></tr>`;
+        return `<tr><td><strong>${escapeHtml(identity)}</strong><span class="subline">${escapeHtml(item.sender || 'Rettungsdienst')}</span></td><td>${escapeHtml(item.unit || 'Nicht angegeben')}</td><td>${escapeHtml(item.destination || 'Nicht angegeben')}</td><td>${formatDate(item.arrivalTime, true)}</td><td><select class="filter-select prearrival-status" data-prearrival-status="${item.id}">${statuses.map((status) => `<option ${item.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></td><td><button class="table-action" type="button" data-prearrival-detail="${item.id}">Details →</button>${item.patientId ? `<button class="table-action" type="button" data-open-patient="${escapeHtml(item.patientId)}">Akte öffnen →</button>` : ''}</td></tr>`;
       }).join('')}</tbody></table></div>`
     : '<div class="panel"><div class="empty-state"><strong>Keine Voranmeldungen vorhanden</strong>Eingehende Meldungen des Rettungsdienstes erscheinen hier.</div></div>';
   return `${pageHeading('Rettungsdienst', 'Voranmeldungen', 'Übergabeprotokolle aus der externen Rettungsdienst-Website.')}<div class="notice-strip" style="margin-bottom:14px">Neue Meldungen werden zusätzlich per konfiguriertem Discord-Webhook angekündigt.</div>${rows}`;
@@ -854,7 +854,7 @@ async function loadView(view = state.view) {
       if (canReviewPsychologicalRequests()) requests.push(api('/api/requests').then((data) => { state.requests = data; }));
       await Promise.all(requests);
     } else if (view === 'patients' || view === 'floorplan') {
-      [state.patients, state.floorPlan] = await Promise.all([api('/api/patients'), api('/api/floorplan')]);
+      [state.patients, state.floorPlan, state.prearrivals] = await Promise.all([api('/api/patients'), api('/api/floorplan'), api('/api/prearrivals')]);
       state.selectedRoomId = null;
       state.floorId = 'eg';
     } else if (view === 'surgeries') {
@@ -866,7 +866,7 @@ async function loadView(view = state.view) {
     } else if (view === 'consults') {
       state.consults = await api('/api/consults');
     } else if (view === 'prearrivals') {
-      state.prearrivals = await api('/api/prearrivals');
+      [state.prearrivals, state.patients] = await Promise.all([api('/api/prearrivals'), api('/api/patients')]);
     } else if (view === 'staff') {
       if (state.user.role === 'admin') {
         [state.staff, state.users] = await Promise.all([api('/api/staff'), api('/api/users')]);
@@ -987,7 +987,13 @@ function patientDetail(patient) {
   const admissionContext = patient.admissionReason ? `<div class="admission-reason">${escapeHtml(patient.admissionReason)}</div>` : '<div class="hint">Kein Aufnahmegrund dokumentiert.</div>';
   const content = `<div class="record-grid"><div class="info-cell"><small>Aufenthalt</small><strong>${escapeHtml(location)}</strong></div><div class="info-cell"><small>Status</small><strong>${escapeHtml(patient.status)}${patient.dischargedAt ? ` · ${formatDate(patient.dischargedAt)}` : ''}</strong></div></div>${triageBanner}${allergy}<h3 class="section-title">Aufnahmegrund</h3>${admissionContext}<h3 class="section-title">Diagnosen und Verdachtsdiagnosen</h3><div class="history-list">${diagnoses}</div><button class="button small secondary" type="button" data-action="add-diagnosis">Diagnose dokumentieren</button><h3 class="section-title">Vitalwerte</h3>${medicalItems}<button class="button small secondary" type="button" data-action="add-vitals">Neue Vitalmessung erfassen</button><h3 class="section-title">Vitalverlauf</h3>${vitalTrend}<h3 class="section-title">Notfallkontakte und Angehörige</h3><div class="record-grid"><div class="info-cell"><small>Kontaktperson</small><strong>${escapeHtml(patient.emergencyName || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Beziehung und Telefon</small><strong>${escapeHtml([patient.emergencyRelation, patient.emergencyPhone].filter(Boolean).join(' · ') || 'Nicht angegeben')}</strong></div></div><div class="modal-actions">${patient.status === 'Stationär' ? `<button class="button small" type="button" data-patient-action="transfer">Verlegen</button><button class="button small secondary" type="button" data-patient-action="consult">Konsil anfragen</button><button class="button small secondary" type="button" data-patient-action="surgery">OP planen</button><button class="button small danger" type="button" data-patient-action="discharge">Entlassen</button>` : ''}<button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div><h3 class="section-title">Akte bearbeiten</h3>${editForm}<h3 class="section-title">Konsile</h3><div class="history-list">${consults}</div><h3 class="section-title">Operationen</h3><div class="history-list">${surgeries}</div><h3 class="section-title">Dokumente</h3>${documents}<h3 class="section-title">Akte · Verlauf</h3><div class="history-list">${events.map((event) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(event.type)}</strong><span>${escapeHtml(event.text)}</span><small>${formatDate(event.at, true)}</small></div></div>`).join('')}</div>`;
   const rescueSection = `<h3 class="section-title">Rettungsdienstprotokoll · xABCDE</h3>${rescueProtocolMarkup(patient)}`;
-  const contentWithRescue = content.replace('<h3 class="section-title">Notfallkontakte und Angehörige</h3>', `${rescueSection}<h3 class="section-title">Notfallkontakte und Angehörige</h3>`);
+  const prearrivalNotice = patient.prearrivalId
+    ? `<div class="notice-strip">Aus Rettungsdienst-Voranmeldung erstellt.${patient.status === 'Voranmeldung' ? ' Bettzuweisung steht aus.' : ''} <button class="table-action" type="button" data-prearrival-detail="${escapeHtml(patient.prearrivalId)}">Voranmeldung öffnen →</button></div><div class="record-grid"><div class="info-cell"><small>Gemeldete Diagnose</small><strong>${escapeHtml(patient.prearrivalDiagnosis || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Gemeldete Medikamente</small><strong>${escapeHtml(patient.prearrivalMedications || 'Nicht angegeben')}</strong></div></div>`
+    : '';
+  const assignment = patient.status === 'Voranmeldung'
+    ? '<div class="modal-actions"><button class="button small" type="button" data-patient-action="transfer">Bett zuweisen und aufnehmen</button></div>'
+    : '';
+  const contentWithRescue = `${prearrivalNotice}${assignment}${content.replace('<h3 class="section-title">Notfallkontakte und Angehörige</h3>', `${rescueSection}<h3 class="section-title">Notfallkontakte und Angehörige</h3>`)}`;
   const tabBar = `<div class="floor-tabs patient-detail-tabs" role="tablist" aria-label="Akte"><button type="button" class="floor-tab ${state.patientDetailTab === 'akte' ? 'active' : ''}" data-patient-detail-tab="akte" role="tab">Akte</button><button type="button" class="floor-tab ${state.patientDetailTab === 'operationen' ? 'active' : ''}" data-patient-detail-tab="operationen" role="tab">Operationen</button><button type="button" class="floor-tab ${state.patientDetailTab === 'dokumente' ? 'active' : ''}" data-patient-detail-tab="dokumente" role="tab">Dokumente</button></div>`;
   let tabContent = contentWithRescue;
   if (state.patientDetailTab === 'operationen') {
@@ -1319,8 +1325,8 @@ async function submitForm(form) {
       data.codename = '';
     }
     data.dobUnknown = data.dobUnknown === 'true';
-    data.estimatedAge = data.dobUnknown ? Number.parseInt(data.estimatedAge || '0', 10) || 0 : null;
-    if (data.dobUnknown && !data.estimatedAge) throw new Error('Bitte ein ungefähres Alter in Jahren angeben.');
+    data.estimatedAge = data.dobUnknown && data.estimatedAge !== '' ? Number.parseInt(data.estimatedAge, 10) || 0 : null;
+    if (data.dobUnknown && !data.estimatedAge && !patient.prearrivalId) throw new Error('Bitte ein ungefähres Alter in Jahren angeben.');
     if (data.dobUnknown) data.dob = '';
     data.vitals = { bloodPressure: data.bloodPressure, pulse: data.pulse, temperature: data.temperature, oxygen: data.oxygen, bloodGlucose: data.bloodGlucose, etco2: data.etco2, respiratoryRate: data.respiratoryRate };
     data.rescueProtocol = { x: data.rescueX, a: data.rescueA, b: data.rescueB, c: data.rescueC, d: data.rescueD, e: data.rescueE };
@@ -1498,8 +1504,15 @@ app.addEventListener('click', async (event) => {
   }
   const prearrivalButton = event.target.closest('[data-prearrival-detail]');
   if (prearrivalButton) {
-    const item = state.prearrivals.find((prearrival) => prearrival.id === prearrivalButton.dataset.prearrivalDetail);
-    if (item) prearrivalDetail(item);
+    try {
+      let item = state.prearrivals.find((prearrival) => prearrival.id === prearrivalButton.dataset.prearrivalDetail);
+      if (!item) {
+        state.prearrivals = await api('/api/prearrivals');
+        item = state.prearrivals.find((prearrival) => prearrival.id === prearrivalButton.dataset.prearrivalDetail);
+      }
+      if (!item) throw new Error('Voranmeldung nicht gefunden.');
+      prearrivalDetail(item);
+    } catch (error) { showToast(error.message, true); }
     return;
   }
   const wikiMedication = event.target.closest('[data-wiki-medication]');

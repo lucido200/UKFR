@@ -507,7 +507,6 @@ async function handleApi(request, response, url) {
 
   if (route === '/api/prearrivals' && method === 'OPTIONS') {
     return sendJson(response, 204, {}, {
-      'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, Authorization',
     });
@@ -569,19 +568,30 @@ async function handleApi(request, response, url) {
 
   if (route === '/api/prearrivals' && method === 'POST') {
     const apiKey = process.env.RETTUNGSDIENST_API_KEY;
-    if (apiKey) {
-      const suppliedKey = request.headers['x-api-key'] || request.headers.authorization?.replace(/^Bearer\s+/i, '');
-      if (suppliedKey !== apiKey) {
-        return sendJson(response, 401, { error: 'Ungültiger API-Schlüssel.' }, { 'WWW-Authenticate': 'Bearer' });
-      }
+    if (!apiKey || !apiKey.trim()) {
+      return sendJson(response, 503, { error: 'Die Rettungsdienst-Schnittstelle ist nicht konfiguriert.' });
+    }
+    const suppliedKey = request.headers['x-api-key'] || request.headers.authorization?.replace(/^Bearer\s+/i, '');
+    if (suppliedKey !== apiKey) {
+      return sendJson(response, 401, { error: 'Ungültiger API-Schlüssel.' }, { 'WWW-Authenticate': 'Bearer' });
     }
     const body = await readBody(request);
-    const codename = String(body.codename || '').trim().slice(0, 80);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(response, 400, { error: 'Ein JSON-Objekt ist erforderlich.' });
+    if (typeof body.externalId !== 'string' || !body.externalId.trim() || body.externalId.trim().length > 160) {
+      return sendJson(response, 400, { error: 'Eine eindeutige externalId mit höchstens 160 Zeichen ist erforderlich.' });
+    }
+    if (body.estimatedAge !== undefined && body.estimatedAge !== null && body.estimatedAge !== '') {
+      const age = Number(body.estimatedAge);
+      if (!Number.isInteger(age) || age < 0 || age > 130) return sendJson(response, 400, { error: 'Das geschätzte Alter muss eine ganze Zahl zwischen 0 und 130 sein.' });
+    }
+    if (body.dobUnknown === true && body.dob) return sendJson(response, 400, { error: 'Geburtsdatum und dobUnknown dürfen nicht gleichzeitig angegeben werden.' });
+    const externalId = body.externalId.trim();
     const firstName = String(body.firstName || '').trim().slice(0, 80);
     const lastName = String(body.lastName || '').trim().slice(0, 80);
-    if (!codename && !firstName && !lastName) return sendJson(response, 400, { error: 'Patientenidentität oder Deckname ist erforderlich.' });
+    const codename = String(body.codename || '').trim().slice(0, 80) || (!firstName && !lastName ? 'Unbekannter Patient' : '');
     const prearrival = {
       id: id(),
+      externalId,
       status: 'Neu',
       unit: String(body.unit || '').trim().slice(0, 160),
       sender: String(body.sender || '').trim().slice(0, 160),
@@ -592,8 +602,8 @@ async function handleApi(request, response, url) {
       lastName,
       codename,
       dob: String(body.dob || '').slice(0, 20),
-      dobUnknown: body.dobUnknown === true,
-      estimatedAge: body.estimatedAge === null || body.estimatedAge === '' ? null : Math.max(0, Math.min(130, Number.parseInt(body.estimatedAge, 10) || 0)),
+      dobUnknown: body.dobUnknown === true || !body.dob,
+      estimatedAge: body.estimatedAge === undefined || body.estimatedAge === null || body.estimatedAge === '' ? null : Number(body.estimatedAge),
       gender: String(body.gender || '').slice(0, 40),
       allergies: String(body.allergies || '').slice(0, 1000),
       diagnosis: String(body.diagnosis || '').slice(0, 1000),
@@ -620,17 +630,42 @@ async function handleApi(request, response, url) {
       note: String(body.note || '').slice(0, 3000),
       createdAt: new Date().toISOString(),
     };
+    const { id: ignoredId, status: ignoredStatus, createdAt: ignoredCreatedAt, ...submittedData } = prearrival;
+    const payloadHash = crypto.createHash('sha256').update(JSON.stringify(submittedData)).digest('hex');
+    const existing = store.prearrivals.find((item) => item.externalId === externalId);
+    if (existing) {
+      if (existing.payloadHash !== payloadHash) return sendJson(response, 409, { error: 'Diese externalId wurde bereits mit anderen Daten übermittelt. Änderungen müssen im Portal bearbeitet werden.' });
+      return sendJson(response, 200, { ok: true, id: existing.id, patientId: existing.patientId, duplicate: true });
+    }
+    prearrival.payloadHash = payloadHash;
+    const patient = {
+      id: id(), prearrivalId: prearrival.id,
+      prearrivalDiagnosis: prearrival.diagnosis, prearrivalMedications: prearrival.medications,
+      firstName, lastName, codename, dob: prearrival.dob, dobUnknown: prearrival.dobUnknown,
+      estimatedAge: prearrival.estimatedAge, gender: prearrival.gender, allergies: prearrival.allergies,
+      insurance: '', bloodType: '', emergencyName: '', emergencyPhone: '', emergencyRelation: '',
+      admissionReason: prearrival.incident, station: '', floor: '', bed: '', bedId: '', roomId: '', destinationCategory: '',
+      status: 'Voranmeldung', triageCategory: '', diagnoses: [], vitals: {}, vitalsHistory: [],
+      rescueProtocol: { ...prearrival.assessment },
+      rescueHandoff: {
+        enabled: true, unit: prearrival.unit, team: prearrival.sender, arrival: prearrival.arrivalTime,
+        incident: prearrival.incident, interventions: prearrival.interventions, note: prearrival.note,
+      },
+      rescueMedications: [], consults: [], surgeries: [], documents: [],
+      events: [{ type: 'Voranmeldung', text: 'Patientenakte aus Rettungsdienst-Voranmeldung erstellt; Bettzuweisung ausstehend.', at: prearrival.createdAt }],
+      createdAt: prearrival.createdAt,
+    };
+    recordVitals(patient, prearrival.vitals, 'Rettungsdienst-Voranmeldung');
+    prearrival.patientId = patient.id;
     store.prearrivals.unshift(prearrival);
+    store.patients.unshift(patient);
     await persist();
     await notifyDiscord(
       'prearrivals',
       'Neue Rettungsdienst-Voranmeldung',
       `Rettungsmittel: ${discordText(prearrival.unit)} · Zielbereich: ${discordText(prearrival.destination)} · Geplante Übergabe: ${discordText(prearrival.arrivalTime)}. Einsatz- und Patientendetails bleiben im geschützten Mitarbeiterportal.`,
     );
-    return sendJson(response, 201, { ok: true, id: prearrival.id, message: 'Voranmeldung wurde übermittelt.' }, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, Authorization',
-    });
+    return sendJson(response, 201, { ok: true, id: prearrival.id, patientId: patient.id, duplicate: false, message: 'Voranmeldung und Patientenakte wurden erstellt.' });
   }
 
   if (route === '/api/applications' && method === 'POST') {
@@ -1076,6 +1111,7 @@ async function handleApi(request, response, url) {
     if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
     const body = await readBody(request);
     const previousDestinationCategory = patientMatch[2] && body.type === 'transfer' ? patient.destinationCategory : '';
+    const admissionFromPrearrival = patientMatch[2] && body.type === 'transfer' && patient.status === 'Voranmeldung';
     if (!patientMatch[2]) {
       for (const field of ['firstName', 'lastName', 'codename', 'dob', 'gender', 'insurance', 'bloodType', 'allergies', 'admissionReason', 'emergencyName', 'emergencyPhone', 'emergencyRelation', 'triageCategory']) {
         if (typeof body[field] === 'string') patient[field] = body[field].slice(0, 1000);
@@ -1129,7 +1165,8 @@ async function handleApi(request, response, url) {
         patient.bedId = String(body.bedId);
         patient.roomId = String(body.roomId);
         patient.destinationCategory = destinationCategory;
-        patient.events.unshift({ type: 'Verlegung', text: `Verlegt nach ${patient.station}, Raum ${patient.bed}`, at: now });
+        if (admissionFromPrearrival) patient.status = 'Stationär';
+        patient.events.unshift({ type: admissionFromPrearrival ? 'Aufnahme' : 'Verlegung', text: `${admissionFromPrearrival ? 'Aufgenommen' : 'Verlegt'} nach ${patient.station}, Raum ${patient.bed}`, at: now });
       } else if (body.type === 'consult') {
         const consult = {
           id: id(), specialty: requiredText(body.specialty, 'Fachbereich', 100),
@@ -1207,9 +1244,13 @@ async function handleApi(request, response, url) {
     await persist();
     if (patientMatch[2] && body.type === 'transfer') {
       const transferSummary = `Bereich: ${discordText(previousDestinationCategory)} → ${discordText(patient.destinationCategory)} · Status: ${discordText(patient.status)}.`;
-      await notifyDiscord('patientTransfers', 'Patientenverlegung erfasst', `${transferSummary} Patientenidentität und Zimmer bleiben im geschützten Mitarbeiterportal.`);
-      if (patient.destinationCategory === 'Intensivstation') {
-        await notifyDiscord('icuTransfers', 'Verlegung auf die Intensivstation', `${transferSummary} Details bitte im geschützten Mitarbeiterportal prüfen.`);
+      if (admissionFromPrearrival) {
+        await notifyDiscord('patientAdmissions', 'Patientenaufnahme aus Voranmeldung', `Zielbereich: ${discordText(patient.destinationCategory)} · Status: ${discordText(patient.status)}. Details bleiben im geschützten Mitarbeiterportal.`);
+      } else {
+        await notifyDiscord('patientTransfers', 'Patientenverlegung erfasst', `${transferSummary} Patientenidentität und Zimmer bleiben im geschützten Mitarbeiterportal.`);
+        if (patient.destinationCategory === 'Intensivstation') {
+          await notifyDiscord('icuTransfers', 'Verlegung auf die Intensivstation', `${transferSummary} Details bitte im geschützten Mitarbeiterportal prüfen.`);
+        }
       }
     } else if (patientMatch[2] && body.type === 'consult') {
       await notifyDiscord('consults', 'Neue Konsilanfrage', `Fachbereich: ${discordText(body.specialty)}. Fragestellung und Patientenidentität bleiben im geschützten Mitarbeiterportal.`);

@@ -43,7 +43,7 @@ npm start
 
 ## Vercel-Deployment mit Neon
 
-Die Vercel-Version verwendet Neon für dauerhafte Daten. In den Projekteinstellungen von Vercel unter **Settings → Environment Variables** mindestens `DATABASE_URL` (Neon-Verbindungszeichenfolge) und `DISCORD_BOT_TOKEN` setzen; optional kommen `RETTUNGSDIENST_API_KEY` und `DISCORD_WEBHOOK_URL` hinzu. Variablen für Production, Preview und Development passend setzen und danach neu deployen. Das Discord-Bot-Token bleibt ausschließlich serverseitig.
+Die Vercel-Version verwendet Neon für dauerhafte Daten. In den Projekteinstellungen von Vercel unter **Settings → Environment Variables** mindestens `DATABASE_URL` (Neon-Verbindungszeichenfolge) und `DISCORD_BOT_TOKEN` setzen; für Rettungsdienst-Voranmeldungen ist zusätzlich `RETTUNGSDIENST_API_KEY` erforderlich, `DISCORD_WEBHOOK_URL` ist optional. Variablen für Production, Preview und Development passend setzen und danach neu deployen. Schlüssel und Tokens bleiben ausschließlich serverseitig.
 
 Vercel stellt die Website-Dateien aus `public/` bereit und leitet `/api/*` an `api/index.js` weiter. `vercel.json` enthält das Rewrite; API-Aufrufe benötigen die `DATABASE_URL`. Ohne sie antwortet die Vercel-API mit einem Konfigurationsfehler, statt Daten im kurzlebigen Function-Dateisystem abzulegen. Lokal ohne `DATABASE_URL` bleibt `npm start` beim bisherigen JSON-Speicher.
 
@@ -57,21 +57,22 @@ Der Import bricht ab, wenn in Neon bereits Portal-Daten liegen, und setzt Browse
 
 ## Rettungsdienst-Voranmeldung anbinden
 
-Die bestehende Rettungsdienst-Website kann Meldungen per `POST` an
-`https://<deine-ukf-domain>/api/prearrivals` senden.
+Die andere Website behält ihr bestehendes System. Ihre betreibende Person ergänzt eine **serverseitige** Übermittlung per HTTPS-`POST` an `https://<deine-ukf-domain>/api/prearrivals`. Ein Zugang zu ihrer Datenbank ist nicht erforderlich. Schlüssel dürfen nicht im Browser-Code stehen.
 
-Setze einen gemeinsamen API-Schlüssel auf dem UKF-Server:
+Erzeuge einen langen zufälligen Schlüssel beispielsweise mit `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`. Setze ihn auf Vercel unter **Settings → Environment Variables** als `RETTUNGSDIENST_API_KEY` für die benötigte Umgebung und deploye neu. Die andere Person hinterlegt denselben Schlüssel vertraulich auf ihrem Server. Nicht in Git, Chat oder Browser-Code eintragen. Lokal kann er so gesetzt werden:
 
 ```powershell
 $env:RETTUNGSDIENST_API_KEY = 'ein-lang-zufaelliges-secret'
 npm start
 ```
 
-Die externe Website muss diesen Wert als Header `X-API-Key` senden.
-Beispiel für den JSON-Body:
+Die externe Website sendet `Content-Type: application/json` und den Schlüssel als Header `X-API-Key` (alternativ `Authorization: Bearer <Schlüssel>`). Ohne konfigurierten Schlüssel antwortet die Schnittstelle mit HTTP 503, bei falschem Schlüssel mit 401.
+
+Jede Meldung benötigt eine **dauerhaft eindeutige `externalId`** (höchstens 160 Zeichen), die vor dem ersten Versand im Rettungsdienstsystem gespeichert wird und bei Wiederholungen gleich bleibt. Die andere Person muss die unten gezeigten Felder aus ihrem Datenformat zuordnen. Weitere Felder sind optional; Namen dürfen fehlen. Beispiel mit ausschließlich fiktiven Daten:
 
 ```json
 {
+  "externalId": "rettungsdienst-voranmeldung-12345",
   "unit": "RTH 1",
   "sender": "Rettungsdienst",
   "contact": "Name oder Funknummer",
@@ -105,9 +106,11 @@ Beispiel für den JSON-Body:
 }
 ```
 
-Eingehende Meldungen werden lokal in `data/clinic.json` bzw. auf Vercel in Neon gespeichert, erscheinen unter
-**Voranmeldungen** im Klinikportal und können zusätzlich im dafür vorgesehenen
-Discord-Channel angekündigt werden.
+Eine erfolgreiche neue Meldung liefert HTTP 201 mit `id`, `patientId` und `duplicate: false`. Wird exakt dieselbe normalisierte Meldung mit derselben `externalId` erneut gesendet, liefert HTTP 200 dieselben IDs und `duplicate: true`; es entsteht keine zweite Akte. Dieselbe ID mit anderen Daten liefert HTTP 409: Aktualisierungen werden nicht automatisch übernommen und müssen im Portal bearbeitet werden. Bei fehlender ID oder ungültigen Angaben folgt HTTP 400. Bei Netzwerkfehlern oder HTTP 5xx soll mit derselben ID und denselben Daten erneut gesendet werden; andere Fehler müssen geprüft werden.
+
+Jede neue Meldung erstellt zusätzlich eine verknüpfte Patientenakte mit Status **Voranmeldung**, zunächst ohne Raum und Bett. Fehlt die Identität, wird der Deckname „Unbekannter Patient“ verwendet. Stammdaten, Vitalwerte und xABCDE werden übernommen; die vollständige Meldung mit Diagnose und Medikamenten bleibt über den Link zur Voranmeldung sichtbar. Das Klinikteam weist in der Akte später ein freies Bett zu; erst dann ist der Status **Stationär**. Der gemeldete Zielbereich ist lediglich ein Hinweis und reserviert keinen Platz.
+
+Die Daten werden lokal in `data/clinic.json` bzw. auf Vercel in Neon gespeichert. Voranmeldungen erscheinen im Klinikportal und können im vorgesehenen Discord-Channel angekündigt werden; medizinische Details bleiben im Portal. Bestehende Integrationen müssen vor dem nächsten Versand eine `externalId` ergänzen und einen Schlüssel konfigurieren.
 
 ## Bereiche und Rollen
 
