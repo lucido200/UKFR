@@ -12,6 +12,8 @@ npm start
 
 Danach `http://127.0.0.1:3000` öffnen. Über „Mitarbeiterbereich“ richtest du beim ersten Aufruf das Administrationskonto ein. Lege anschließend unter „Benutzer“ Konten mit den passenden Zugriffsbereichen an.
 
+Wenn Neon eingerichtet ist, lädt `npm start` die ignorierte `.env.local` (bzw. `.env`) vor dem Serverstart. Die Dateien werden nicht ins Git-Repository oder Vercel-Deployment aufgenommen.
+
 ## Öffentliches Klinikportal
 
 Die Startseite stellt das Klinikum, die hauseigene Luftrettung und den Rettungsdienst vor. Bewerbungen und Anliegen (Beschwerden, allgemeine Anträge, psychologische Gutachten und Sonstiges) können ohne E-Mail-Adresse eingereicht werden. Für Rückfragen erhalten Einreichende einen geschützten Zugang, über den sie im selben Browser Nachrichten mit der Personalverwaltung (Bewerbungen) oder dem zuständigen Fachdienst (Anträge) austauschen können.
@@ -43,10 +45,9 @@ Die Vercel-Version verwendet Neon für dauerhafte Daten. In den Projekteinstellu
 
 Vercel stellt die Website-Dateien aus `public/` bereit und leitet `/api/*` an `api/index.js` weiter. `vercel.json` enthält das Rewrite; API-Aufrufe benötigen die `DATABASE_URL`. Ohne sie antwortet die Vercel-API mit einem Konfigurationsfehler, statt Daten im kurzlebigen Function-Dateisystem abzulegen. Lokal ohne `DATABASE_URL` bleibt `npm start` beim bisherigen JSON-Speicher.
 
-Der Portal-Datensatz kann einmalig und ausdrücklich von einem lokalen Rechner importiert werden. Vorher `DATABASE_URL` in PowerShell setzen, zum Projektordner wechseln und den Import nur dann ausführen, wenn die Ziel-Datenbank leer ist:
+Der Portal-Datensatz kann einmalig und ausdrücklich von einem lokalen Rechner importiert werden. Die Neon-CLI legt `DATABASE_URL` in `.env.local` ab; `npm run db:import` lädt diese Datei ebenfalls. Führe den Import nur dann aus, wenn die Ziel-Datenbank noch keine Portal-Daten enthält:
 
 ```powershell
-$env:DATABASE_URL = 'deine-neon-verbindungszeichenfolge'
 npm run db:import -- --confirm
 ```
 

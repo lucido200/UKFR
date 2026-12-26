@@ -1393,7 +1393,7 @@ async function handleRequest(request, response) {
 
 module.exports = { handleRequest, initialize };
 
-if (require.main === module) {
+function startServer() {
   initialize().then(() => {
     const server = http.createServer(handleRequest);
     server.listen(PORT, HOST, () => {
@@ -1415,3 +1415,7 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
+
+module.exports.startServer = startServer;
+
+if (require.main === module) startServer();

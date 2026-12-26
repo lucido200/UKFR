@@ -1,1 +1,4 @@
 data/clinic.json
+.env
+.env.local
+.neon
