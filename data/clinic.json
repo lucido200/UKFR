@@ -17,10 +17,443 @@
       "salt": "4e45cb7c46d859629ba39af251a6ebd5",
       "hash": "b66aae381db13309505a5904e6379baec787a47bd386a4dedd27d5f972222551bd533e778a9602c56117e02945e09c17a711ac25544962178c05ed45393b8cf1",
       "createdAt": "2026-12-25T23:23:43.765Z"
+    },
+    {
+      "id": "de1720d1-963c-4e69-8719-843197b47340",
+      "username": "admin2",
+      "displayName": "admin2",
+      "role": "klinik",
+      "salt": "839a353b3f2a52f59bf20502c9eb42e7",
+      "hash": "5469b4823544c4540db6693c7e908d6f69329e197b87d43997e65bb4e7d348f0e6085e6c7e37104f8e3d2003175f058a9b293c34d7d44fc667410b0b29020301",
+      "createdAt": "2026-12-26T12:10:49.408Z"
     }
   ],
-  "applications": [],
+  "applications": [
+    {
+      "id": "6057ffaa-f37c-4fae-ba27-94c50661c6ad",
+      "firstName": "Test",
+      "lastName": "Test",
+      "submissionType": "Antrag",
+      "requestType": "Beschwerde",
+      "discord": "Test",
+      "email": "",
+      "department": "",
+      "experience": "",
+      "motivation": "Test",
+      "status": "Eingegangen",
+      "internalNote": "",
+      "interviewAt": "",
+      "messages": [],
+      "applicantAccessHash": "6c3b9283ab50df16511ba85ab1263dc1b1c2b415fb10a09824c632237aeadd08",
+      "createdAt": "2026-12-26T13:51:16.823Z"
+    },
+    {
+      "id": "1fe0226a-f3e4-42c2-a22a-b8c37b3182ce",
+      "firstName": "TEST",
+      "lastName": "Test",
+      "submissionType": "Bewerbung",
+      "requestType": "",
+      "discord": "Test",
+      "email": "",
+      "department": "Ärztlicher Dienst",
+      "experience": "Test",
+      "motivation": "Test",
+      "status": "Eingegangen",
+      "internalNote": "",
+      "interviewAt": "",
+      "messages": [],
+      "applicantAccessHash": "4ac3513000044dd83e167b64bdd3b67ad13d9ed6dc24baab46a33410ebcda22e",
+      "createdAt": "2026-12-26T13:51:03.012Z"
+    },
+    {
+      "id": "d137df4e-7fa9-4a48-bbe2-a768e20850ad",
+      "firstName": "Test",
+      "lastName": "Test",
+      "submissionType": "Bewerbung",
+      "requestType": "",
+      "discord": "Test",
+      "email": "",
+      "department": "Klinikleitung",
+      "experience": "Test",
+      "motivation": "Test",
+      "status": "Eingegangen",
+      "internalNote": "",
+      "interviewAt": "",
+      "messages": [
+        {
+          "id": "c0f7e484-532b-4784-b993-88c70b1a6e60",
+          "author": "Test Test",
+          "authorType": "applicant",
+          "text": "Test",
+          "createdAt": "2026-12-26T13:48:04.842Z"
+        }
+      ],
+      "applicantAccessHash": "54508f2136cd8217812327fff2f77046d77464c9e80cb3200e6f2e90244a5142",
+      "createdAt": "2026-12-26T13:47:52.119Z",
+      "updatedAt": "2026-12-26T13:48:04.842Z"
+    },
+    {
+      "id": "542f835f-0f6e-41cf-aa66-e7c78ecf6e5c",
+      "firstName": "Test",
+      "lastName": "Test",
+      "submissionType": "Antrag",
+      "requestType": "Allgemeiner Antrag",
+      "discord": "Test",
+      "email": "",
+      "department": "",
+      "experience": "",
+      "motivation": "Test",
+      "status": "Abgelehnt",
+      "internalNote": "",
+      "interviewAt": "",
+      "messages": [],
+      "applicantAccessHash": "4dd2178e42e7363417294c9fc0f3c2b3d09b538b938e07d7c64eb4f76df63428",
+      "createdAt": "2026-12-26T12:59:47.929Z",
+      "updatedAt": "2026-12-26T13:00:09.143Z"
+    },
+    {
+      "id": "2f788002-01ab-4672-9a72-937243661f24",
+      "firstName": "Test",
+      "lastName": "Test",
+      "submissionType": "Antrag",
+      "requestType": "Psychologisches Gutachten",
+      "discord": "Test",
+      "email": "",
+      "department": "",
+      "experience": "",
+      "motivation": "Test",
+      "status": "Abgelehnt",
+      "internalNote": "",
+      "interviewAt": "",
+      "messages": [],
+      "applicantAccessHash": "8afa2ed71918ef1791819e288d5d9eb8efe2b8f4895589cc63e49969050065c3",
+      "createdAt": "2026-12-26T12:59:35.972Z",
+      "updatedAt": "2026-12-26T13:00:10.209Z"
+    }
+  ],
   "patients": [
+    {
+      "id": "73ea2556-1668-43cc-8257-04953275f8c0",
+      "firstName": "",
+      "lastName": "",
+      "codename": "Unbekannter Patient",
+      "dob": "",
+      "dobUnknown": true,
+      "estimatedAge": 12,
+      "gender": "",
+      "insurance": "",
+      "bloodType": "",
+      "allergies": "",
+      "admissionReason": "12",
+      "emergencyName": "",
+      "emergencyPhone": "",
+      "emergencyRelation": "",
+      "station": "Intensivstation",
+      "floor": "OG 1",
+      "bed": "41 · ITS 4",
+      "bedId": "41-1",
+      "roomId": "41",
+      "destinationCategory": "Intensivstation",
+      "status": "Stationär",
+      "diagnoses": [],
+      "triageCategory": "",
+      "vitals": {
+        "bloodPressure": "",
+        "pulse": "",
+        "temperature": "",
+        "oxygen": "",
+        "bloodGlucose": "",
+        "etco2": "",
+        "respiratoryRate": ""
+      },
+      "vitalsHistory": [],
+      "rescueProtocol": {
+        "x": "",
+        "a": "",
+        "b": "",
+        "c": "",
+        "d": "",
+        "e": ""
+      },
+      "rescueHandoff": {
+        "enabled": false
+      },
+      "rescueMedications": [],
+      "consults": [],
+      "surgeries": [
+        {
+          "id": "8cf98a1c-c11d-40f8-b6d1-e27e39458cf2",
+          "procedure": "Test",
+          "scheduledAt": "2026-12-26T14:55",
+          "status": "Dokumentiert",
+          "documentation": "Offene/laparoskopische Appendektomie.\nMesenteriale Gefäße kontrolliert versorgt.\nWund-/Portlavage und Verschluss.",
+          "at": "2026-12-26T13:55:08.770Z",
+          "assignedUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "assignedName": "admin",
+          "acceptedAt": "2026-12-26T13:55:15.603Z",
+          "startedAt": "2026-12-26T13:56:12.927Z",
+          "completedAt": "2026-12-26T13:56:42.602Z",
+          "completedByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "completedByName": "admin"
+        }
+      ],
+      "events": [
+        {
+          "type": "Verlegung",
+          "text": "Verlegt nach Intensivstation, Raum 41 · ITS 4",
+          "at": "2026-12-26T14:01:01.827Z"
+        },
+        {
+          "type": "Verlegung",
+          "text": "Verlegt nach Intensivstation, Raum 40 · ITS 3",
+          "at": "2026-12-26T13:58:55.036Z"
+        },
+        {
+          "type": "Verlegung",
+          "text": "Verlegt nach Intensivstation, Raum 39 · ITS 2",
+          "at": "2026-12-26T13:58:48.895Z"
+        },
+        {
+          "type": "Verlegung",
+          "text": "Verlegt nach Normalstation, Raum 45 · Zimmer 121",
+          "at": "2026-12-26T13:57:17.115Z"
+        },
+        {
+          "type": "Verlegung",
+          "text": "Verlegt nach Intensivstation, Raum 39 · ITS 2",
+          "at": "2026-12-26T13:57:11.684Z"
+        },
+        {
+          "type": "Verlegung",
+          "text": "Verlegt nach Intensivstation, Raum 38 · ITS 1",
+          "at": "2026-12-26T13:57:05.153Z"
+        },
+        {
+          "type": "OP-Bericht erstellt",
+          "text": "Test · admin",
+          "at": "2026-12-26T13:56:42.606Z"
+        },
+        {
+          "type": "OP abgeschlossen",
+          "text": "Test · admin",
+          "at": "2026-12-26T13:56:42.602Z"
+        },
+        {
+          "type": "OP gestartet",
+          "text": "Test",
+          "at": "2026-12-26T13:56:12.927Z"
+        },
+        {
+          "type": "OP angenommen",
+          "text": "Test · admin",
+          "at": "2026-12-26T13:55:15.603Z"
+        },
+        {
+          "type": "OP geplant",
+          "text": "Test · 2026-12-26T14:55",
+          "at": "2026-12-26T13:55:08.770Z"
+        },
+        {
+          "type": "Aufnahme",
+          "text": "12",
+          "at": "2026-12-26T13:54:32.347Z"
+        }
+      ],
+      "createdAt": "2026-12-26T13:54:32.347Z",
+      "documents": [
+        {
+          "id": "e71023f3-4c9d-4e02-a3c2-a7ff490c9502",
+          "type": "OP-Bericht",
+          "title": "Test",
+          "recipient": "Patientenakte",
+          "template": "Thorakotomie",
+          "performedAt": "2026-12-26T13:55:00.000Z",
+          "surgeon": "admin",
+          "assistant": "",
+          "anesthesia": "",
+          "diagnosis": "Akute Appendizitis",
+          "findings": "Zugangsweg: ...\nAppendixbefund:\nPeritoneale Auffälligkeiten:",
+          "treatment": "Offene/laparoskopische Appendektomie.\nMesenteriale Gefäße kontrolliert versorgt.\nWund-/Portlavage und Verschluss.",
+          "course": "Regulärer perioperativer Verlauf. Keine akute Komplikation.",
+          "recommendations": "",
+          "status": "Freigegeben",
+          "approvedAt": "2026-12-26T13:56:42.606Z",
+          "approvedByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "approvedByName": "admin",
+          "createdByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "createdByName": "admin",
+          "treatingDoctorUserId": "0b29f3b7-210f-4363-a911-38fa54fe1e6f",
+          "treatingDoctorName": "penis",
+          "surgeryId": "8cf98a1c-c11d-40f8-b6d1-e27e39458cf2",
+          "createdAt": "2026-12-26T13:56:42.606Z",
+          "updatedAt": "2026-12-26T13:56:42.606Z"
+        }
+      ],
+      "updatedAt": "2026-12-26T14:01:01.828Z"
+    },
+    {
+      "id": "03bec5a8-697b-4f7d-87dd-807cbc6e7384",
+      "firstName": "Test",
+      "lastName": "Tes",
+      "codename": "Unbekannter Patient",
+      "dob": "",
+      "dobUnknown": true,
+      "estimatedAge": 55,
+      "gender": "",
+      "insurance": "",
+      "bloodType": "",
+      "allergies": "",
+      "admissionReason": "Test",
+      "emergencyName": "",
+      "emergencyPhone": "",
+      "emergencyRelation": "",
+      "station": "Schockraum",
+      "floor": "EG",
+      "bed": "8 · Schockraum 2",
+      "bedId": "8-1",
+      "roomId": "8",
+      "destinationCategory": "Schockraum",
+      "status": "Stationär",
+      "diagnoses": [],
+      "triageCategory": "",
+      "vitals": {
+        "bloodPressure": "",
+        "pulse": "",
+        "temperature": "",
+        "oxygen": "",
+        "bloodGlucose": "",
+        "etco2": "",
+        "respiratoryRate": ""
+      },
+      "vitalsHistory": [],
+      "rescueProtocol": {
+        "x": "",
+        "a": "",
+        "b": "",
+        "c": "",
+        "d": "",
+        "e": ""
+      },
+      "rescueHandoff": {
+        "enabled": false
+      },
+      "rescueMedications": [],
+      "consults": [],
+      "surgeries": [],
+      "events": [
+        {
+          "type": "Aufnahme",
+          "text": "Test",
+          "at": "2026-12-26T13:51:48.539Z"
+        }
+      ],
+      "createdAt": "2026-12-26T13:51:48.540Z",
+      "documents": []
+    },
+    {
+      "id": "7fc974b6-d5ec-4ef7-a6ee-91c20d7afe6b",
+      "firstName": "",
+      "lastName": "",
+      "codename": "John Doe",
+      "dob": "",
+      "dobUnknown": false,
+      "estimatedAge": null,
+      "gender": "Männlich",
+      "insurance": "",
+      "bloodType": "",
+      "allergies": "",
+      "admissionReason": "HWS",
+      "emergencyName": "",
+      "emergencyPhone": "",
+      "emergencyRelation": "",
+      "station": "Intensivstation",
+      "floor": "OG 1",
+      "bed": "38 · ITS 1",
+      "bedId": "38-1",
+      "roomId": "38",
+      "destinationCategory": "Intensivstation",
+      "status": "Stationär",
+      "diagnoses": [],
+      "triageCategory": "",
+      "vitals": {
+        "bloodPressure": "100/69",
+        "pulse": "21",
+        "temperature": "36,8",
+        "oxygen": "89",
+        "bloodGlucose": "87",
+        "etco2": "27",
+        "respiratoryRate": "7"
+      },
+      "vitalsHistory": [
+        {
+          "id": "a6a29a69-ea29-4c9b-a091-39a33329ecee",
+          "at": "2026-12-26T01:00:09.149Z",
+          "recordedBy": "admin",
+          "values": {
+            "bloodPressure": "100/69",
+            "pulse": "21",
+            "temperature": "36,8",
+            "oxygen": "89",
+            "bloodGlucose": "87",
+            "etco2": "27",
+            "respiratoryRate": "7"
+          }
+        },
+        {
+          "id": "861ef737-400d-4758-b17f-78d8cce5c5e9",
+          "at": "2026-12-26T00:59:36.175Z",
+          "recordedBy": "admin",
+          "values": {
+            "bloodPressure": "120/80",
+            "pulse": "80",
+            "temperature": "36,8",
+            "oxygen": "100",
+            "bloodGlucose": "100",
+            "etco2": "35",
+            "respiratoryRate": "12"
+          }
+        }
+      ],
+      "rescueProtocol": {
+        "x": "",
+        "a": "",
+        "b": "",
+        "c": "",
+        "d": "",
+        "e": ""
+      },
+      "rescueHandoff": {
+        "enabled": false
+      },
+      "rescueMedications": [],
+      "consults": [],
+      "surgeries": [],
+      "events": [
+        {
+          "type": "Verlegung",
+          "text": "Verlegt nach Intensivstation, Raum 38 · ITS 1",
+          "at": "2026-12-26T13:57:36.880Z"
+        },
+        {
+          "type": "Akte aktualisiert",
+          "text": "Stammdaten aktualisiert durch admin",
+          "at": "2026-12-26T01:00:09.149Z"
+        },
+        {
+          "type": "Akte aktualisiert",
+          "text": "Stammdaten aktualisiert durch admin",
+          "at": "2026-12-26T00:59:36.175Z"
+        },
+        {
+          "type": "Aufnahme",
+          "text": "HWS",
+          "at": "2026-12-26T00:59:14.014Z"
+        }
+      ],
+      "createdAt": "2026-12-26T00:59:14.014Z",
+      "updatedAt": "2026-12-26T13:57:36.880Z",
+      "documents": []
+    },
     {
       "id": "ad4e0396-626c-479e-9c2b-0a144bacf2b6",
       "firstName": "Testo",
@@ -48,12 +481,89 @@
           "id": "19f7b86c-7e04-4bc9-b91e-07739bbd9697",
           "procedure": "xy",
           "scheduledAt": "2026-12-26T00:18",
-          "status": "Geplant",
-          "documentation": "",
-          "at": "2026-12-25T23:18:49.524Z"
+          "status": "Dokumentiert",
+          "documentation": "Offene/laparoskopische Appendektomie.\nMesenteriale Gefäße kontrolliert versorgt.\nWund-/Portlavage und Verschluss.",
+          "at": "2026-12-25T23:18:49.524Z",
+          "assignedUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "assignedName": "admin",
+          "acceptedAt": "2026-12-26T00:50:36.607Z",
+          "startedAt": "2026-12-26T00:50:37.765Z",
+          "completedAt": "2026-12-26T00:53:47.595Z",
+          "completedByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "completedByName": "admin"
         }
       ],
       "events": [
+        {
+          "type": "OP-Bericht erstellt",
+          "text": "xy · admin",
+          "at": "2026-12-26T00:53:47.601Z"
+        },
+        {
+          "type": "OP abgeschlossen",
+          "text": "xy · admin",
+          "at": "2026-12-26T00:53:47.595Z"
+        },
+        {
+          "type": "OP-Bericht erstellt",
+          "text": "Hemikolektomie · admin",
+          "at": "2026-12-26T00:53:36.988Z"
+        },
+        {
+          "type": "OP abgeschlossen",
+          "text": "xy · admin",
+          "at": "2026-12-26T00:53:36.981Z"
+        },
+        {
+          "type": "OP-Bericht erstellt",
+          "text": "Hemikolektomie · admin",
+          "at": "2026-12-26T00:53:30.132Z"
+        },
+        {
+          "type": "OP abgeschlossen",
+          "text": "xy · admin",
+          "at": "2026-12-26T00:53:30.122Z"
+        },
+        {
+          "type": "OP-Bericht erstellt",
+          "text": "Hemikolektomie · admin",
+          "at": "2026-12-26T00:53:26.685Z"
+        },
+        {
+          "type": "OP abgeschlossen",
+          "text": "xy · admin",
+          "at": "2026-12-26T00:53:26.678Z"
+        },
+        {
+          "type": "OP-Bericht erstellt",
+          "text": "Hemikolektomie · admin",
+          "at": "2026-12-26T00:53:25.824Z"
+        },
+        {
+          "type": "OP abgeschlossen",
+          "text": "xy · admin",
+          "at": "2026-12-26T00:53:25.818Z"
+        },
+        {
+          "type": "OP-Bericht erstellt",
+          "text": "Hemikolektomie · admin",
+          "at": "2026-12-26T00:53:23.403Z"
+        },
+        {
+          "type": "OP abgeschlossen",
+          "text": "xy · admin",
+          "at": "2026-12-26T00:53:23.391Z"
+        },
+        {
+          "type": "OP gestartet",
+          "text": "xy",
+          "at": "2026-12-26T00:50:37.765Z"
+        },
+        {
+          "type": "OP angenommen",
+          "text": "xy · admin",
+          "at": "2026-12-26T00:50:36.607Z"
+        },
         {
           "type": "Entlassung",
           "text": "Entlassen durch penis",
@@ -81,9 +591,171 @@
         }
       ],
       "createdAt": "2026-12-25T20:48:09.596Z",
-      "updatedAt": "2026-12-25T23:24:03.497Z",
+      "updatedAt": "2026-12-26T00:53:47.595Z",
       "vitalsHistory": [],
       "documents": [
+        {
+          "id": "61a71e61-f4a1-47ad-a501-6d0a65098972",
+          "type": "OP-Bericht",
+          "title": "xy",
+          "recipient": "Patientenakte",
+          "template": "Appendektomie (Blinddarmentfernung)",
+          "performedAt": "2026-12-25T23:18:00.000Z",
+          "surgeon": "admin",
+          "assistant": "",
+          "anesthesia": "",
+          "diagnosis": "Akute Appendizitis",
+          "findings": "Zugangsweg: ...\nAppendixbefund:\nPeritoneale Auffälligkeiten:",
+          "treatment": "Offene/laparoskopische Appendektomie.\nMesenteriale Gefäße kontrolliert versorgt.\nWund-/Portlavage und Verschluss.",
+          "course": "Regulärer perioperativer Verlauf. Keine akute Komplikation.",
+          "recommendations": "",
+          "status": "Freigegeben",
+          "approvedAt": "2026-12-26T00:53:47.601Z",
+          "approvedByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "approvedByName": "admin",
+          "createdByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "createdByName": "admin",
+          "treatingDoctorUserId": "0b29f3b7-210f-4363-a911-38fa54fe1e6f",
+          "treatingDoctorName": "penis",
+          "surgeryId": "19f7b86c-7e04-4bc9-b91e-07739bbd9697",
+          "createdAt": "2026-12-26T00:53:47.601Z",
+          "updatedAt": "2026-12-26T00:53:47.601Z"
+        },
+        {
+          "id": "4b0dd180-10cd-4ff3-b50a-45e85b729319",
+          "type": "OP-Bericht",
+          "title": "Hemikolektomie",
+          "recipient": "Patientenakte",
+          "template": "Hemikolektomie",
+          "performedAt": "2026-12-25T23:18:00.000Z",
+          "surgeon": "admin",
+          "assistant": "l",
+          "anesthesia": "Allgemeinanästhesie",
+          "diagnosis": "Akute Appendizitis",
+          "findings": "Zugangsweg: ...\nAppendixbefund:\nPeritoneale Auffälligkeiten:",
+          "treatment": "Offene/laparoskopische Appendektomie.\nMesenteriale Gefäße kontrolliert versorgt.\nWund-/Portlavage und Verschluss.",
+          "course": "Regulärer perioperativer Verlauf. Keine akute Komplikation.",
+          "recommendations": "",
+          "status": "Freigegeben",
+          "approvedAt": "2026-12-26T00:53:36.988Z",
+          "approvedByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "approvedByName": "admin",
+          "createdByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "createdByName": "admin",
+          "treatingDoctorUserId": "0b29f3b7-210f-4363-a911-38fa54fe1e6f",
+          "treatingDoctorName": "penis",
+          "surgeryId": "19f7b86c-7e04-4bc9-b91e-07739bbd9697",
+          "createdAt": "2026-12-26T00:53:36.988Z",
+          "updatedAt": "2026-12-26T00:53:36.988Z"
+        },
+        {
+          "id": "9d5a502d-97ad-42c3-8c62-05a820d2b5cc",
+          "type": "OP-Bericht",
+          "title": "Hemikolektomie",
+          "recipient": "Patientenakte",
+          "template": "Hemikolektomie",
+          "performedAt": "2026-12-25T23:18:00.000Z",
+          "surgeon": "admin",
+          "assistant": "",
+          "anesthesia": "Allgemeinanästhesie",
+          "diagnosis": "Akute Appendizitis",
+          "findings": "Zugangsweg: ...\nAppendixbefund:\nPeritoneale Auffälligkeiten:",
+          "treatment": "Offene/laparoskopische Appendektomie.\nMesenteriale Gefäße kontrolliert versorgt.\nWund-/Portlavage und Verschluss.",
+          "course": "Regulärer perioperativer Verlauf. Keine akute Komplikation.",
+          "recommendations": "",
+          "status": "Freigegeben",
+          "approvedAt": "2026-12-26T00:53:30.132Z",
+          "approvedByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "approvedByName": "admin",
+          "createdByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "createdByName": "admin",
+          "treatingDoctorUserId": "0b29f3b7-210f-4363-a911-38fa54fe1e6f",
+          "treatingDoctorName": "penis",
+          "surgeryId": "19f7b86c-7e04-4bc9-b91e-07739bbd9697",
+          "createdAt": "2026-12-26T00:53:30.132Z",
+          "updatedAt": "2026-12-26T00:53:30.132Z"
+        },
+        {
+          "id": "16b0ebcb-1be1-4d79-b5ad-dc8b5d777138",
+          "type": "OP-Bericht",
+          "title": "Hemikolektomie",
+          "recipient": "Patientenakte",
+          "template": "Hemikolektomie",
+          "performedAt": "2026-12-25T23:18:00.000Z",
+          "surgeon": "admin",
+          "assistant": "",
+          "anesthesia": "Allgemeinanästhesie",
+          "diagnosis": "Akute Appendizitis",
+          "findings": "Zugangsweg: ...\nAppendixbefund:\nPeritoneale Auffälligkeiten:",
+          "treatment": "Offene/laparoskopische Appendektomie.\nMesenteriale Gefäße kontrolliert versorgt.\nWund-/Portlavage und Verschluss.",
+          "course": "Regulärer perioperativer Verlauf. Keine akute Komplikation.",
+          "recommendations": "",
+          "status": "Freigegeben",
+          "approvedAt": "2026-12-26T00:53:26.685Z",
+          "approvedByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "approvedByName": "admin",
+          "createdByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "createdByName": "admin",
+          "treatingDoctorUserId": "0b29f3b7-210f-4363-a911-38fa54fe1e6f",
+          "treatingDoctorName": "penis",
+          "surgeryId": "19f7b86c-7e04-4bc9-b91e-07739bbd9697",
+          "createdAt": "2026-12-26T00:53:26.685Z",
+          "updatedAt": "2026-12-26T00:53:26.685Z"
+        },
+        {
+          "id": "b2f85aeb-65a8-4a7b-818d-8cb0a8ada1d1",
+          "type": "OP-Bericht",
+          "title": "Hemikolektomie",
+          "recipient": "Patientenakte",
+          "template": "Hemikolektomie",
+          "performedAt": "2026-12-25T23:18:00.000Z",
+          "surgeon": "admin",
+          "assistant": "",
+          "anesthesia": "Allgemeinanästhesie",
+          "diagnosis": "Akute Appendizitis",
+          "findings": "Zugangsweg: ...\nAppendixbefund:\nPeritoneale Auffälligkeiten:",
+          "treatment": "Offene/laparoskopische Appendektomie.\nMesenteriale Gefäße kontrolliert versorgt.\nWund-/Portlavage und Verschluss.",
+          "course": "Regulärer perioperativer Verlauf. Keine akute Komplikation.",
+          "recommendations": "",
+          "status": "Freigegeben",
+          "approvedAt": "2026-12-26T00:53:25.824Z",
+          "approvedByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "approvedByName": "admin",
+          "createdByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "createdByName": "admin",
+          "treatingDoctorUserId": "0b29f3b7-210f-4363-a911-38fa54fe1e6f",
+          "treatingDoctorName": "penis",
+          "surgeryId": "19f7b86c-7e04-4bc9-b91e-07739bbd9697",
+          "createdAt": "2026-12-26T00:53:25.824Z",
+          "updatedAt": "2026-12-26T00:53:25.824Z"
+        },
+        {
+          "id": "51073c9c-9a55-4e47-ae8a-bc6fc7ccaf22",
+          "type": "OP-Bericht",
+          "title": "Hemikolektomie",
+          "recipient": "Patientenakte",
+          "template": "Hemikolektomie",
+          "performedAt": "2026-12-25T23:18:00.000Z",
+          "surgeon": "admin",
+          "assistant": "",
+          "anesthesia": "Allgemeinanästhesie",
+          "diagnosis": "Akute Appendizitis",
+          "findings": "Zugangsweg: ...\nAppendixbefund:\nPeritoneale Auffälligkeiten:",
+          "treatment": "Offene/laparoskopische Appendektomie.\nMesenteriale Gefäße kontrolliert versorgt.\nWund-/Portlavage und Verschluss.",
+          "course": "Regulärer perioperativer Verlauf. Keine akute Komplikation.",
+          "recommendations": "",
+          "status": "Freigegeben",
+          "approvedAt": "2026-12-26T00:53:23.403Z",
+          "approvedByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "approvedByName": "admin",
+          "createdByUserId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+          "createdByName": "admin",
+          "treatingDoctorUserId": "0b29f3b7-210f-4363-a911-38fa54fe1e6f",
+          "treatingDoctorName": "penis",
+          "surgeryId": "19f7b86c-7e04-4bc9-b91e-07739bbd9697",
+          "createdAt": "2026-12-26T00:53:23.403Z",
+          "updatedAt": "2026-12-26T00:53:23.403Z"
+        },
         {
           "id": "ed946bd8-2a21-4189-a4fd-717eee3b30e9",
           "type": "Entlassungsbrief",
@@ -117,9 +789,28 @@
       "dischargeNote": "",
       "rescueHandoff": {
         "enabled": false
-      }
+      },
+      "triageCategory": ""
     }
   ],
   "staff": [],
-  "prearrivals": []
+  "prearrivals": [],
+  "sessions": [
+    {
+      "token": "da03cc0688d6c3165ca91cbd5c41ea87e71bf33f045f6bdec9e7baafaae55a7d",
+      "userId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+      "expiresAt": 1798328579479
+    },
+    {
+      "token": "2c78f6c1076fa1681beb268453b1a06d0e530e104d28ed869938daa8186d637a",
+      "userId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+      "expiresAt": 1798331596155
+    },
+    {
+      "token": "204fc1f84bd00aef9d3e0e4f1bac3def25afaf3e02636dadfeea1c3ee70f0bae",
+      "userId": "ecb720e0-1bdb-40b4-ae78-877860bc1910",
+      "expiresAt": 1798336285264
+    }
+  ],
+  "consultDetails": {}
 }

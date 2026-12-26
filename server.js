@@ -46,7 +46,25 @@ const medicalSpecializations = [
   'Neurochirurgie', 'Kardiologie', 'Innere Medizin', 'Neurologie', 'Radiologie',
   'Palliativmedizin', 'Psychologie und Psychiatrie',
 ];
+const requestManagementSpecialization = 'Psychologie und Psychiatrie';
 const specializationEligibleRoles = ['Chefarzt/-in', 'Stellv. Chefarzt/-in', 'Oberarzt/-in', 'Facharzt/-in'];
+const discordChannels = Object.freeze({
+  applications: '1586083689865936916',
+  requests: '1586083731138158682',
+  promotions: '1586083770283335843',
+  appointments: '1586083799161241671',
+  staffTransfers: '1586083908536107018',
+  patientAdmissions: '1586085461107933394',
+  prearrivals: '1586085494331154502',
+  patientTransfers: '1586085601059279038',
+  consults: '1586085626791469198',
+  discharges: '1586085654067028100',
+  surgeryPlanning: '1586085709637492946',
+  operationReports: '1586085823135350804',
+  anesthesiaReports: '1586085764041539594',
+  icuTransfers: '1586085793191952456',
+});
+const legacyWebhookChannels = new Set(['applications', 'requests', 'prearrivals']);
 
 let store;
 let floorPlan;
@@ -84,7 +102,24 @@ async function loadStore() {
   }
   let migrated = false;
   if (!Array.isArray(store.prearrivals)) { store.prearrivals = []; migrated = true; }
+  if (!Array.isArray(store.sessions)) { store.sessions = []; migrated = true; }
+  if (!store.consultDetails || typeof store.consultDetails !== 'object' || Array.isArray(store.consultDetails)) {
+    store.consultDetails = {};
+    migrated = true;
+  }
+  const activeSessions = store.sessions.filter((session) => session.expiresAt > Date.now());
+  if (activeSessions.length !== store.sessions.length) {
+    store.sessions = activeSessions;
+    migrated = true;
+  }
+  for (const session of activeSessions) {
+    sessions.set(session.token, { userId: session.userId, expiresAt: session.expiresAt });
+  }
+  for (const person of store.staff || []) {
+    if (typeof person.userId !== 'string') { person.userId = ''; migrated = true; }
+  }
   for (const patient of store.patients) {
+    if (!['SKI', 'SKII', 'SKIII', 'SKIV'].includes(patient.triageCategory)) { patient.triageCategory = ''; migrated = true; }
     if (!Array.isArray(patient.vitalsHistory)) { patient.vitalsHistory = []; migrated = true; }
     if (!Array.isArray(patient.documents)) { patient.documents = []; migrated = true; }
     if (!Array.isArray(patient.diagnoses)) { patient.diagnoses = []; migrated = true; }
@@ -166,8 +201,53 @@ function readBody(request) {
   });
 }
 
+function staffProfileForUser(user) {
+  if (!user) return null;
+  return store.staff?.find((person) => person.userId === user.id) || null;
+}
+
 function publicUser(user) {
-  return { id: user.id, username: user.username, displayName: user.displayName, role: user.role };
+  const staffProfile = staffProfileForUser(user);
+  const linkedProfile = store.staff?.find((person) => person.userId === user.id);
+  const surgicalSpecializations = ['Allgemeinchirurgie', 'Unfallchirurgie', 'Herzchirurgie', 'Neurochirurgie'];
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    role: user.role,
+    specialization: staffProfile?.specialization || '',
+    isSurgical: user.role === 'admin' || surgicalSpecializations.includes(staffProfile?.specialization),
+    canManageRequests: canManageRequests(user),
+    canManageConsults: canManageConsults(user),
+    staffId: linkedProfile?.id || '',
+    staffName: linkedProfile?.name || '',
+  };
+}
+
+function safeApplication(application) {
+  const { applicantAccessHash, ...safe } = application;
+  return safe;
+}
+
+function applicantApplication(application) {
+  return {
+    id: application.id,
+    submissionType: application.submissionType || 'Bewerbung',
+    requestType: application.requestType || '',
+    department: application.department || '',
+    status: application.status,
+    createdAt: application.createdAt,
+    interviewAt: application.interviewAt || '',
+    messages: application.messages || [],
+  };
+}
+
+function applicantHasAccess(application, request) {
+  const supplied = request.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  if (!supplied || !application.applicantAccessHash) return false;
+  const actual = crypto.createHash('sha256').update(supplied).digest();
+  const expected = Buffer.from(application.applicantAccessHash, 'hex');
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
 function currentUser(request) {
@@ -176,9 +256,18 @@ function currentUser(request) {
     return separator < 0 ? ['', ''] : [part.slice(0, separator).trim(), part.slice(separator + 1).trim()];
   }));
   const token = cookies.ukf_session;
+  if (token && !sessions.has(token)) {
+    const persistedSession = store.sessions?.find((item) => item.token === token);
+    if (persistedSession && persistedSession.expiresAt > Date.now()) {
+      sessions.set(token, { userId: persistedSession.userId, expiresAt: persistedSession.expiresAt });
+    }
+  }
   const session = token && sessions.get(token);
   if (!session || session.expiresAt < Date.now()) {
-    if (token) sessions.delete(token);
+    if (token) {
+      sessions.delete(token);
+      if (store.sessions) store.sessions = store.sessions.filter((item) => item.token !== token);
+    }
     return null;
   }
   return store.users.find((user) => user.id === session.userId) || null;
@@ -186,6 +275,42 @@ function currentUser(request) {
 
 function hasRole(user, roles) {
   return Boolean(user && roles.includes(user.role));
+}
+
+function canManageRequests(user) {
+  if (user?.role === 'admin') return true;
+  if (user?.role !== 'klinik') return false;
+  const profile = staffProfileForUser(user);
+  return Boolean(profile?.status === 'Aktiv'
+    && profile.department === 'Ärztlicher Dienst'
+    && profile.specialization === requestManagementSpecialization);
+}
+
+function consultSpecializationFor(user) {
+  if (user?.role !== 'klinik') return '';
+  const profile = staffProfileForUser(user);
+  if (profile?.status !== 'Aktiv' || profile.department !== 'Ärztlicher Dienst'
+    || !specializationEligibleRoles.includes(profile.role)
+    || !medicalSpecializations.includes(profile.specialization)) return '';
+  return profile?.specialization || '';
+}
+
+function canManageConsults(user) {
+  return Boolean(consultSpecializationFor(user));
+}
+
+function canManageSubmission(user, application) {
+  if (!user || !application) return false;
+  return application.submissionType === 'Antrag'
+    ? canManageRequests(user)
+    : hasRole(user, ['admin', 'personal']);
+}
+
+function canManageSurgeries(user) {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  const surgicalSpecializations = ['Allgemeinchirurgie', 'Unfallchirurgie', 'Herzchirurgie', 'Neurochirurgie'];
+  return surgicalSpecializations.includes(staffProfileForUser(user)?.specialization);
 }
 
 function destinationCategoryForRoom(roomId) {
@@ -225,61 +350,46 @@ function cookie(value, maxAge) {
   return `ukf_session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
 }
 
-async function notifyDiscord(application) {
-  const webhook = process.env.DISCORD_WEBHOOK_URL;
-  if (!webhook) return;
-  try {
-    const response = await fetch(webhook, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        embeds: [{
-          title: 'Neue Bewerbung · UKF Fichtenried',
-          color: 0x2f7258,
-          fields: [
-            { name: 'Name', value: `${application.firstName} ${application.lastName}`, inline: true },
-            { name: 'Gewünschter Bereich', value: application.department || 'Nicht angegeben', inline: true },
-            { name: 'Kontakt', value: application.discord || application.email || 'Nicht angegeben' },
-          ],
-          description: application.motivation || 'Keine zusätzliche Nachricht.',
-          timestamp: application.createdAt,
-        }],
-      }),
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) console.error(`Discord-Webhook antwortete mit HTTP ${response.status}.`);
-  } catch (error) {
-    console.error(`Discord-Benachrichtigung fehlgeschlagen: ${error.message}`);
-  }
+function discordText(value, maxLength = 1000) {
+  return String(value || '').replace(/@/g, '@\u200b').replace(/\s+/g, ' ').trim().slice(0, maxLength) || 'Nicht angegeben';
 }
 
-async function notifyPrearrival(prearrival) {
-  const webhook = process.env.DISCORD_WEBHOOK_URL;
-  if (!webhook) return;
+async function notifyDiscord(channel, title, description) {
+  const channelId = discordChannels[channel];
+  if (!channelId) {
+    console.error(`Discord-Benachrichtigung hat einen unbekannten Channel-Schlüssel: ${channel}.`);
+    return;
+  }
+  const botToken = process.env.DISCORD_BOT_TOKEN;
+  const legacyWebhook = process.env.DISCORD_WEBHOOK_URL;
+  if (!botToken && !(legacyWebhook && legacyWebhookChannels.has(channel))) {
+    console.error(`Discord-Benachrichtigung für ${channel} nicht gesendet: DISCORD_BOT_TOKEN fehlt.`);
+    return;
+  }
+
+  const endpoint = botToken
+    ? `https://discord.com/api/v10/channels/${channelId}/messages`
+    : legacyWebhook;
+  const headers = { 'Content-Type': 'application/json' };
+  if (botToken) headers.Authorization = `Bot ${botToken}`;
   try {
-    const identity = prearrival.codename || [prearrival.firstName, prearrival.lastName].filter(Boolean).join(' ') || 'Unbekannter Patient';
-    const response = await fetch(webhook, {
+    const response = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         embeds: [{
-          title: 'Neue Rettungsdienst-Voranmeldung',
-          color: 0xbd5949,
-          fields: [
-            { name: 'Patient', value: identity, inline: true },
-            { name: 'Rettungsmittel', value: prearrival.unit || 'Nicht angegeben', inline: true },
-            { name: 'Zielbereich', value: prearrival.destination || 'Nicht angegeben', inline: true },
-            { name: 'Übergabezeit', value: prearrival.arrivalTime || 'Nicht angegeben' },
-          ],
-          description: prearrival.incident || 'Keine Einsatzangaben.',
-          timestamp: prearrival.createdAt,
+          title: discordText(title, 256),
+          description: discordText(description, 1800),
+          color: 0x2f7258,
+          timestamp: new Date().toISOString(),
         }],
+        allowed_mentions: { parse: [] },
       }),
       signal: AbortSignal.timeout(5000),
     });
-    if (!response.ok) console.error(`Discord-Webhook antwortete mit HTTP ${response.status}.`);
+    if (!response.ok) console.error(`Discord-Benachrichtigung für ${channel} fehlgeschlagen (HTTP ${response.status}).`);
   } catch (error) {
-    console.error(`Voranmeldung per Discord konnte nicht gesendet werden: ${error.message}`);
+    console.error(`Discord-Benachrichtigung für ${channel} fehlgeschlagen: ${error.message}`);
   }
 }
 
@@ -289,7 +399,11 @@ function requiredText(value, label, maxLength = 500) {
 }
 
 function recordVitals(patient, values, recordedBy) {
-  const nextVitals = Object.fromEntries(['bloodPressure', 'pulse', 'temperature', 'oxygen', 'bloodGlucose', 'etco2', 'respiratoryRate'].map((field) => [field, String(values[field] || '').trim().slice(0, 80)]));
+  const previousVitals = patient.vitals || {};
+  const nextVitals = Object.fromEntries(['bloodPressure', 'pulse', 'temperature', 'oxygen', 'bloodGlucose', 'etco2', 'respiratoryRate'].map((field) => {
+    const submitted = String(values[field] ?? '').trim();
+    return [field, submitted ? submitted.slice(0, 80) : String(previousVitals[field] || '')];
+  }));
   const hasMeasurement = Object.values(nextVitals).some(Boolean);
   const previousMeasurement = patient.vitalsHistory?.[0]?.values;
   const changed = Object.keys(nextVitals).some((field) => nextVitals[field] !== String(patient.vitals?.[field] || ''));
@@ -331,9 +445,12 @@ async function handleApi(request, response, url) {
       ...credentials, createdAt: new Date().toISOString(),
     };
     store.users.push(admin);
-    await persist();
+    const expiresAt = Date.now() + SESSION_MAX_AGE;
     const token = crypto.randomBytes(32).toString('hex');
-    sessions.set(token, { userId: admin.id, expiresAt: Date.now() + SESSION_MAX_AGE });
+    store.sessions ||= [];
+    store.sessions.push({ token, userId: admin.id, expiresAt });
+    await persist();
+    sessions.set(token, { userId: admin.id, expiresAt });
     return sendJson(response, 201, { user: publicUser(admin) }, { 'Set-Cookie': cookie(token, SESSION_MAX_AGE / 1000) });
   }
 
@@ -345,13 +462,21 @@ async function handleApi(request, response, url) {
       return sendJson(response, 401, { error: 'Benutzername oder Passwort ist falsch.' });
     }
     const token = crypto.randomBytes(32).toString('hex');
-    sessions.set(token, { userId: account.id, expiresAt: Date.now() + SESSION_MAX_AGE });
+    const expiresAt = Date.now() + SESSION_MAX_AGE;
+    store.sessions ||= [];
+    store.sessions.push({ token, userId: account.id, expiresAt });
+    await persist();
+    sessions.set(token, { userId: account.id, expiresAt });
     return sendJson(response, 200, { user: publicUser(account) }, { 'Set-Cookie': cookie(token, SESSION_MAX_AGE / 1000) });
   }
 
   if (route === '/api/logout' && method === 'POST') {
     const token = (request.headers.cookie || '').match(/(?:^|;\s*)ukf_session=([^;]+)/)?.[1];
-    if (token) sessions.delete(token);
+    if (token) {
+      sessions.delete(token);
+      store.sessions = (store.sessions || []).filter((session) => session.token !== token);
+      await persist();
+    }
     return sendJson(response, 200, { ok: true }, { 'Set-Cookie': cookie('', 0) });
   }
 
@@ -414,7 +539,11 @@ async function handleApi(request, response, url) {
     };
     store.prearrivals.unshift(prearrival);
     await persist();
-    await notifyPrearrival(prearrival);
+    await notifyDiscord(
+      'prearrivals',
+      'Neue Rettungsdienst-Voranmeldung',
+      `Rettungsmittel: ${discordText(prearrival.unit)} · Zielbereich: ${discordText(prearrival.destination)} · Geplante Übergabe: ${discordText(prearrival.arrivalTime)}. Einsatz- und Patientendetails bleiben im geschützten Mitarbeiterportal.`,
+    );
     return sendJson(response, 201, { ok: true, id: prearrival.id, message: 'Voranmeldung wurde übermittelt.' }, {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, Authorization',
@@ -423,19 +552,68 @@ async function handleApi(request, response, url) {
 
   if (route === '/api/applications' && method === 'POST') {
     const body = await readBody(request);
-    if (!departments.includes(body.department)) return sendJson(response, 400, { error: 'Ungültiger gewünschter Bereich.' });
+    const submissionType = body.submissionType === 'Antrag' ? 'Antrag' : 'Bewerbung';
+    const requestTypes = ['Beschwerde', 'Allgemeiner Antrag', 'Psychologisches Gutachten', 'Sonstiges Anliegen'];
+    if (submissionType === 'Bewerbung' && ![...departments, 'Luftrettung', 'Rettungsdienst'].includes(body.department)) {
+      return sendJson(response, 400, { error: 'Ungültiger gewünschter Bereich.' });
+    }
+    if (submissionType === 'Antrag' && !requestTypes.includes(body.requestType)) {
+      return sendJson(response, 400, { error: 'Ungültige Antragsart.' });
+    }
+    const accessToken = crypto.randomBytes(32).toString('hex');
     const application = {
       id: id(), firstName: requiredText(body.firstName, 'Vorname', 80),
       lastName: requiredText(body.lastName, 'Nachname', 80),
-      discord: String(body.discord || '').slice(0, 120), email: String(body.email || '').slice(0, 160),
-      department: requiredText(body.department, 'Gewünschter Bereich', 100),
-      experience: String(body.experience || '').slice(0, 2000), motivation: requiredText(body.motivation, 'Motivation', 4000),
-      status: 'Eingegangen', internalNote: '', createdAt: new Date().toISOString(),
+      submissionType,
+      requestType: submissionType === 'Antrag' ? body.requestType : '',
+      discord: String(body.discord || '').slice(0, 120), email: '',
+      department: submissionType === 'Bewerbung' ? requiredText(body.department, 'Gewünschter Bereich', 100) : '',
+      experience: String(body.experience || '').slice(0, 2000),
+      motivation: requiredText(submissionType === 'Antrag' ? body.requestText : body.motivation, submissionType === 'Antrag' ? 'Anliegen' : 'Motivation', 4000),
+      status: 'Eingegangen', internalNote: '', interviewAt: '', messages: [],
+      applicantAccessHash: crypto.createHash('sha256').update(accessToken).digest('hex'),
+      createdAt: new Date().toISOString(),
     };
     store.applications.unshift(application);
     await persist();
-    await notifyDiscord(application);
-    return sendJson(response, 201, { ok: true, message: 'Deine Bewerbung ist bei der Personalverwaltung eingegangen.' });
+    const requestChannel = submissionType === 'Antrag' ? 'requests' : 'applications';
+    const submissionTitle = submissionType === 'Antrag' ? 'Neuer Antrag eingegangen' : 'Neue Bewerbung eingegangen';
+    const submissionSummary = submissionType === 'Antrag'
+      ? `Antragsart: ${discordText(application.requestType)} · Vorgang: ${application.id.slice(0, 8)}`
+      : `Bereich: ${discordText(application.department)} · Vorgang: ${application.id.slice(0, 8)}`;
+    await notifyDiscord(requestChannel, submissionTitle, `${submissionSummary}. Bitte im Mitarbeiterportal prüfen.`);
+    return sendJson(response, 201, {
+      ok: true,
+      id: application.id,
+      accessToken,
+      message: submissionType === 'Antrag' ? 'Dein Antrag wurde an den zuständigen Fachdienst übermittelt.' : 'Deine Bewerbung ist bei der Personalverwaltung eingegangen.',
+    });
+  }
+
+  const applicationMessagesMatch = route.match(/^\/api\/applications\/([^/]+)\/messages$/);
+  if (applicationMessagesMatch && ['GET', 'POST'].includes(method)) {
+    const application = store.applications.find((item) => item.id === applicationMessagesMatch[1]);
+    if (!application) return sendJson(response, 404, { error: 'Vorgang nicht gefunden.' });
+    const staffAccess = canManageSubmission(user, application);
+    if (!staffAccess && !applicantHasAccess(application, request)) {
+      return sendJson(response, 401, { error: 'Der Zugangscode ist ungültig oder abgelaufen.' });
+    }
+    if (method === 'GET') {
+      return sendJson(response, 200, staffAccess ? safeApplication(application) : applicantApplication(application));
+    }
+    const body = await readBody(request);
+    const message = {
+      id: id(),
+      author: staffAccess ? user.displayName : `${application.firstName} ${application.lastName}`,
+      authorType: staffAccess ? 'staff' : 'applicant',
+      text: requiredText(body.text, 'Nachricht', 2000),
+      createdAt: new Date().toISOString(),
+    };
+    application.messages ||= [];
+    application.messages.push(message);
+    application.updatedAt = message.createdAt;
+    await persist();
+    return sendJson(response, 201, message);
   }
 
   if (!user) return sendJson(response, 401, { error: 'Bitte melde dich zuerst an.' });
@@ -467,31 +645,112 @@ async function handleApi(request, response, url) {
 
   if (route === '/api/applications' && method === 'GET') {
     if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
-    return sendJson(response, 200, store.applications);
+    return sendJson(response, 200, store.applications.filter((item) => item.submissionType !== 'Antrag').map(safeApplication));
+  }
+
+  if (route === '/api/requests' && method === 'GET') {
+    if (!canManageRequests(user)) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    return sendJson(response, 200, store.applications.filter((item) => item.submissionType === 'Antrag').map(safeApplication));
+  }
+
+  if (route === '/api/consults' && method === 'GET') {
+    const specialty = consultSpecializationFor(user);
+    if (!specialty) return sendJson(response, 403, { error: 'Nur aktive Ärzt:innen mit eingetragener Fachrichtung dürfen Konsile einsehen.' });
+    const consults = store.patients.flatMap((patient) => (patient.consults || [])
+      .filter((consult) => consult.specialty === specialty)
+      .map((consult) => {
+        const details = store.consultDetails[consult.id] || {};
+        return {
+          ...consult,
+          patientId: patient.id,
+          patientName: patient.codename
+            ? `Deckname: ${patient.codename}`
+            : [patient.firstName, patient.lastName].filter(Boolean).join(' ') || 'Unbekannter Patient',
+          patientStatus: patient.status,
+          patientLocation: [patient.station, patient.floor, patient.bed].filter(Boolean).join(' · '),
+          response: details.response || '',
+          internalNote: details.internalNote || '',
+          updatedBy: details.updatedBy || '',
+          updatedAt: details.updatedAt || consult.updatedAt || '',
+        };
+      }));
+    return sendJson(response, 200, consults);
+  }
+
+  const consultMatch = route.match(/^\/api\/consults\/([^/]+)\/([^/]+)$/);
+  if (consultMatch && method === 'PATCH') {
+    const specialty = consultSpecializationFor(user);
+    if (!specialty) return sendJson(response, 403, { error: 'Nur aktive Ärzt:innen mit eingetragener Fachrichtung dürfen Konsile bearbeiten.' });
+    const patient = store.patients.find((item) => item.id === consultMatch[1]);
+    if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
+    const consult = (patient.consults || []).find((item) => item.id === consultMatch[2]);
+    if (!consult) return sendJson(response, 404, { error: 'Konsil nicht gefunden.' });
+    if (consult.specialty !== specialty) return sendJson(response, 403, { error: 'Dieses Konsil gehört nicht zu deiner Fachrichtung.' });
+    const body = await readBody(request);
+    const consultStatuses = ['Angefragt', 'Angenommen', 'In Bearbeitung', 'Abgeschlossen', 'Abgelehnt'];
+    if (body.status !== undefined && !consultStatuses.includes(body.status)) {
+      return sendJson(response, 400, { error: 'Ungültiger Konsilstatus.' });
+    }
+    if (body.response !== undefined && typeof body.response !== 'string') {
+      return sendJson(response, 400, { error: 'Die ärztliche Rückmeldung muss Text sein.' });
+    }
+    if (body.internalNote !== undefined && typeof body.internalNote !== 'string') {
+      return sendJson(response, 400, { error: 'Die interne Notiz muss Text sein.' });
+    }
+    const now = new Date().toISOString();
+    if (body.status !== undefined) consult.status = body.status;
+    consult.updatedAt = now;
+    const details = store.consultDetails[consult.id] || {};
+    if (body.response !== undefined) details.response = body.response.trim().slice(0, 4000);
+    if (body.internalNote !== undefined) details.internalNote = body.internalNote.trim().slice(0, 2000);
+    details.updatedAt = now;
+    details.updatedBy = user.displayName;
+    store.consultDetails[consult.id] = details;
+    patient.events.unshift({
+      type: 'Konsil bearbeitet',
+      text: `${consult.specialty} · Status: ${consult.status} · ${user.displayName}`,
+      at: now,
+    });
+    await persist();
+    return sendJson(response, 200, {
+      ...consult,
+      patientId: patient.id,
+      patientName: patient.codename
+        ? `Deckname: ${patient.codename}`
+        : [patient.firstName, patient.lastName].filter(Boolean).join(' ') || 'Unbekannter Patient',
+      patientStatus: patient.status,
+      patientLocation: [patient.station, patient.floor, patient.bed].filter(Boolean).join(' · '),
+      response: details.response || '',
+      internalNote: details.internalNote || '',
+      updatedBy: details.updatedBy,
+      updatedAt: details.updatedAt,
+    });
   }
 
   const applicationMatch = route.match(/^\/api\/applications\/([^/]+)$/);
   if (applicationMatch && method === 'PATCH') {
-    if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     const body = await readBody(request);
     const application = store.applications.find((item) => item.id === applicationMatch[1]);
-    if (!application) return sendJson(response, 404, { error: 'Bewerbung nicht gefunden.' });
+    if (!application) return sendJson(response, 404, { error: 'Vorgang nicht gefunden.' });
+    if (!canManageSubmission(user, application)) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     if (!['Eingegangen', 'In Prüfung', 'Gespräch geplant', 'Angenommen', 'Abgelehnt'].includes(body.status)) {
       if (body.status !== undefined) return sendJson(response, 400, { error: 'Ungültiger Bewerbungsstatus.' });
     }
     if (body.status) application.status = body.status;
     application.internalNote = typeof body.internalNote === 'string' ? body.internalNote.slice(0, 2000) : application.internalNote;
-    const editableFields = { firstName: 80, lastName: 80, discord: 120, email: 160, department: 100, experience: 2000, motivation: 4000 };
+    const editableFields = { firstName: 80, lastName: 80, discord: 120, email: 160, department: 100, experience: 2000, motivation: 4000, interviewAt: 80 };
     for (const [field, maxLength] of Object.entries(editableFields)) {
       if (typeof body[field] === 'string') application[field] = body[field].trim().slice(0, maxLength);
     }
-    if (!application.firstName || !application.lastName || !application.department || !application.motivation) {
-      return sendJson(response, 400, { error: 'Vorname, Nachname, Bereich und Motivation dürfen nicht leer sein.' });
+    if (!application.firstName || !application.lastName || (application.submissionType !== 'Antrag' && (!application.department || !application.motivation))) {
+      return sendJson(response, 400, { error: 'Vor- und Nachname sowie alle Bewerbungspflichtfelder müssen ausgefüllt sein.' });
     }
-    if (!departments.includes(application.department)) return sendJson(response, 400, { error: 'Ungültiger gewünschter Bereich.' });
+    if (application.submissionType !== 'Antrag' && ![...departments, 'Luftrettung', 'Rettungsdienst'].includes(application.department)) {
+      return sendJson(response, 400, { error: 'Ungültiger gewünschter Bereich.' });
+    }
     application.updatedAt = new Date().toISOString();
     await persist();
-    return sendJson(response, 200, application);
+    return sendJson(response, 200, safeApplication(application));
   }
 
   if (route === '/api/patients' && method === 'GET') {
@@ -517,6 +776,7 @@ async function handleApi(request, response, url) {
     if (!initialRoom || !initialRoom.room[7] || destinationCategory !== body.destinationCategory) return sendJson(response, 400, { error: 'Bitte einen freien Raum aus dem gewählten Zielbereich auswählen.' });
     if (!bedNumberForRoom(initialRoom.room, body.bedId)) return sendJson(response, 400, { error: 'Bitte einen gültigen Bettplatz auswählen.' });
     if (bedIsOccupied(body.roomId, body.bedId)) return sendJson(response, 409, { error: 'Dieser Bettplatz ist bereits belegt.' });
+    if (body.triageCategory && !['SKI', 'SKII', 'SKIII', 'SKIV'].includes(body.triageCategory)) return sendJson(response, 400, { error: 'Ungültige Patientenklasse.' });
     const admissionReason = String(body.admissionReason || '').trim().slice(0, 4000);
     const initialDiagnosis = String(body.initialDiagnosis || '').trim()
       ? { id: id(), classification: 'Verdachtsdiagnose', name: requiredText(body.initialDiagnosis, 'Verdachtsdiagnose', 300), justification: requiredText(body.initialDiagnosisJustification, 'Begründung der Verdachtsdiagnose', 2000), status: 'Offen', at: new Date().toISOString(), by: user.displayName }
@@ -533,6 +793,7 @@ async function handleApi(request, response, url) {
       station: destinationCategory, floor: initialRoom.floor.shortName,
       bed: bedDisplayName(initialRoom.room, body.bedId), bedId: String(body.bedId),
       roomId: String(body.roomId), destinationCategory, status: 'Stationär', diagnoses: initialDiagnosis ? [initialDiagnosis] : [],
+      triageCategory: ['SKI', 'SKII', 'SKIII', 'SKIV'].includes(body.triageCategory) ? body.triageCategory : '',
       vitals: {}, vitalsHistory: [],
       rescueProtocol: Object.fromEntries(['x', 'a', 'b', 'c', 'd', 'e'].map((section) => [section, String(body[`assessment${section.toUpperCase()}`] || '').slice(0, 2000)])),
       rescueHandoff: body.rescueHandOff === 'true' ? {
@@ -553,6 +814,11 @@ async function handleApi(request, response, url) {
     }, user.displayName);
     store.patients.unshift(patient);
     await persist();
+    await notifyDiscord(
+      'patientAdmissions',
+      'Neue Patientenaufnahme',
+      `Zielbereich: ${discordText(patient.destinationCategory)} · Status: ${discordText(patient.status)}. Identifizierende und medizinische Details bleiben in der geschützten Patientenakte.`,
+    );
     return sendJson(response, 201, patient);
   }
 
@@ -609,6 +875,18 @@ async function handleApi(request, response, url) {
           }
         }
         await persist();
+        await notifyDiscord(
+          'operationReports',
+          'Neuer Operationsbericht',
+          `Berichtstyp: OP-Bericht · Status: ${discordText(document.status)} · Dokumentiert: ${discordText(document.performedAt)}. Eingriff und Patientendetails bleiben im geschützten Mitarbeiterportal.`,
+        );
+        if (document.anesthesia && document.anesthesia !== 'Keine Angabe') {
+          await notifyDiscord(
+            'anesthesiaReports',
+            'Neue Anästhesiedokumentation',
+            `Anästhesieangaben wurden am ${discordText(document.performedAt)} in einem OP-Bericht gespeichert. Patientenspezifische Details bleiben im geschützten Mitarbeiterportal.`,
+          );
+        }
         return sendJson(response, 201, document);
       }
       const treatingDoctor = store.users.find((account) => account.id === body.treatingDoctorUserId && account.role === 'klinik');
@@ -714,9 +992,13 @@ async function handleApi(request, response, url) {
     const patient = store.patients.find((item) => item.id === patientMatch[1]);
     if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
     const body = await readBody(request);
+    const previousDestinationCategory = patientMatch[2] && body.type === 'transfer' ? patient.destinationCategory : '';
     if (!patientMatch[2]) {
-      for (const field of ['firstName', 'lastName', 'codename', 'dob', 'gender', 'insurance', 'bloodType', 'allergies', 'admissionReason', 'emergencyName', 'emergencyPhone', 'emergencyRelation']) {
+      for (const field of ['firstName', 'lastName', 'codename', 'dob', 'gender', 'insurance', 'bloodType', 'allergies', 'admissionReason', 'emergencyName', 'emergencyPhone', 'emergencyRelation', 'triageCategory']) {
         if (typeof body[field] === 'string') patient[field] = body[field].slice(0, 1000);
+      }
+      if (body.triageCategory !== undefined && !['', 'SKI', 'SKII', 'SKIII', 'SKIV'].includes(body.triageCategory)) {
+        return sendJson(response, 400, { error: 'Ungültige Patientenklasse.' });
       }
       if (typeof body.dobUnknown === 'boolean') {
         patient.dobUnknown = body.dobUnknown;
@@ -766,13 +1048,46 @@ async function handleApi(request, response, url) {
         patient.destinationCategory = destinationCategory;
         patient.events.unshift({ type: 'Verlegung', text: `Verlegt nach ${patient.station}, Raum ${patient.bed}`, at: now });
       } else if (body.type === 'consult') {
-        const consult = { id: id(), specialty: requiredText(body.specialty, 'Fachbereich', 100), reason: requiredText(body.reason, 'Fragestellung', 1000), status: 'Angefragt', at: now };
+        const consult = {
+          id: id(), specialty: requiredText(body.specialty, 'Fachbereich', 100),
+          reason: requiredText(body.reason, 'Fragestellung', 1000), status: 'Angefragt',
+          requestedBy: user.displayName, at: now,
+        };
+        if (!medicalSpecializations.includes(consult.specialty)) return sendJson(response, 400, { error: 'Ungültiger Fachbereich für das Konsil.' });
         patient.consults.unshift(consult);
         patient.events.unshift({ type: 'Konsil', text: `Konsil ${consult.specialty}: ${consult.reason}`, at: now });
       } else if (body.type === 'surgery') {
         const surgery = { id: id(), procedure: requiredText(body.procedure, 'Eingriff', 150), scheduledAt: requiredText(body.scheduledAt, 'OP-Termin', 80), status: 'Geplant', documentation: '', at: now };
         patient.surgeries.unshift(surgery);
         patient.events.unshift({ type: 'OP geplant', text: `${surgery.procedure} · ${surgery.scheduledAt}`, at: now });
+      } else if (body.type === 'accept-surgery' || body.type === 'start-surgery' || body.type === 'update-surgery' || body.type === 'complete-surgery') {
+        if (!canManageSurgeries(user)) return sendJson(response, 403, { error: 'Nur chirurgische Fachrichtungen dürfen OP-Planungen annehmen oder bearbeiten.' });
+        const surgery = patient.surgeries.find((item) => item.id === body.surgeryId);
+        if (!surgery) return sendJson(response, 404, { error: 'OP-Eintrag nicht gefunden.' });
+        if (body.type === 'accept-surgery') {
+          surgery.status = 'Angenommen';
+          surgery.assignedUserId = user.id;
+          surgery.assignedName = user.displayName;
+          surgery.acceptedAt = now;
+          patient.events.unshift({ type: 'OP angenommen', text: `${surgery.procedure} · ${user.displayName}`, at: now });
+        } else if (body.type === 'start-surgery') {
+          surgery.status = 'In Durchführung';
+          surgery.startedAt = now;
+          patient.events.unshift({ type: 'OP gestartet', text: surgery.procedure, at: now });
+        } else if (body.type === 'update-surgery') {
+          surgery.procedure = requiredText(body.procedure, 'Eingriff', 150);
+          surgery.scheduledAt = requiredText(body.scheduledAt, 'OP-Termin', 80);
+          surgery.documentation = String(body.documentation || surgery.documentation || '').slice(0, 4000);
+          surgery.updatedAt = now;
+          patient.events.unshift({ type: 'OP bearbeitet', text: `${surgery.procedure} · ${user.displayName}`, at: now });
+        } else if (body.type === 'complete-surgery') {
+          surgery.status = 'Abgeschlossen';
+          surgery.documentation = requiredText(body.documentation, 'OP-Dokumentation', 4000);
+          surgery.completedAt = now;
+          surgery.completedByUserId = user.id;
+          surgery.completedByName = user.displayName;
+          patient.events.unshift({ type: 'OP abgeschlossen', text: `${surgery.procedure} · ${user.displayName}`, at: now });
+        }
       } else if (body.type === 'document-surgery') {
         const surgery = patient.surgeries.find((item) => item.id === body.surgeryId);
         if (!surgery) return sendJson(response, 404, { error: 'OP-Eintrag nicht gefunden.' });
@@ -807,17 +1122,43 @@ async function handleApi(request, response, url) {
     }
     patient.updatedAt = new Date().toISOString();
     await persist();
+    if (patientMatch[2] && body.type === 'transfer') {
+      const transferSummary = `Bereich: ${discordText(previousDestinationCategory)} → ${discordText(patient.destinationCategory)} · Status: ${discordText(patient.status)}.`;
+      await notifyDiscord('patientTransfers', 'Patientenverlegung erfasst', `${transferSummary} Patientenidentität und Zimmer bleiben im geschützten Mitarbeiterportal.`);
+      if (patient.destinationCategory === 'Intensivstation') {
+        await notifyDiscord('icuTransfers', 'Verlegung auf die Intensivstation', `${transferSummary} Details bitte im geschützten Mitarbeiterportal prüfen.`);
+      }
+    } else if (patientMatch[2] && body.type === 'consult') {
+      await notifyDiscord('consults', 'Neue Konsilanfrage', `Fachbereich: ${discordText(body.specialty)}. Fragestellung und Patientenidentität bleiben im geschützten Mitarbeiterportal.`);
+    } else if (patientMatch[2] && body.type === 'discharge') {
+      await notifyDiscord('discharges', 'Entlassungsmanagement', `Status: ${discordText(patient.status)} · Entlassungsbrief: als Entwurf angelegt · Zeitpunkt: ${discordText(patient.dischargedAt)}. Patientendetails bleiben im geschützten Mitarbeiterportal.`);
+    } else if (patientMatch[2] && body.type === 'surgery') {
+      const surgery = patient.surgeries[0];
+      await notifyDiscord(
+        'surgeryPlanning',
+        'Neue OP-Planung',
+        `Geplant für: ${discordText(surgery.scheduledAt)} · Status: ${discordText(surgery.status)}. Eingriffs- und Patientendetails bleiben im geschützten Mitarbeiterportal.`,
+      );
+    }
     return sendJson(response, 200, patient);
   }
 
   if (route === '/api/staff' && method === 'GET') {
     if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
-    return sendJson(response, 200, store.staff);
+    if (user.role === 'admin') return sendJson(response, 200, store.staff);
+    return sendJson(response, 200, store.staff.map(({ userId, ...person }) => ({ ...person, accountLinked: Boolean(userId) })));
   }
 
   if (route === '/api/staff' && method === 'POST') {
     if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     const body = await readBody(request);
+    if (body.userId !== undefined && typeof body.userId !== 'string') return sendJson(response, 400, { error: 'Ungültige Kontozuordnung.' });
+    if (body.userId && user.role !== 'admin') return sendJson(response, 403, { error: 'Nur die Administration darf Konten zuordnen.' });
+    const linkedAccount = body.userId ? store.users.find((account) => account.id === body.userId) : null;
+    if (body.userId && !linkedAccount) return sendJson(response, 404, { error: 'Benutzerkonto nicht gefunden.' });
+    if (linkedAccount && store.staff.some((person) => person.userId === linkedAccount.id)) {
+      return sendJson(response, 409, { error: 'Dieses Benutzerkonto ist bereits einer Personalakte zugeordnet.' });
+    }
     if (!departments.includes(body.department)) return sendJson(response, 400, { error: 'Ungültige Abteilung.' });
     if (!departmentRoles[body.department]?.includes(body.role)) return sendJson(response, 400, { error: 'Die Position passt nicht zur Abteilung.' });
     if (body.specialization && (!specializationEligibleRoles.includes(body.role) || body.department !== 'Ärztlicher Dienst')) {
@@ -830,11 +1171,29 @@ async function handleApi(request, response, url) {
       department: requiredText(body.department, 'Abteilung', 100), discord: String(body.discord || ''), status: 'Aktiv',
       specialization: body.department === 'Ärztlicher Dienst' ? String(body.specialization || '') : '',
       airRescueRole: String(body.airRescueRole || ''),
+      userId: linkedAccount?.id || '',
       actions: [{ type: 'Einstellung', text: 'In die Personalliste aufgenommen.', at: new Date().toISOString(), by: user.displayName }],
     };
     store.staff.unshift(person);
     await persist();
     return sendJson(response, 201, person);
+  }
+
+  const staffAccountMatch = route.match(/^\/api\/staff\/([^/]+)\/account$/);
+  if (staffAccountMatch && method === 'PATCH') {
+    if (user.role !== 'admin') return sendJson(response, 403, { error: 'Nur die Administration darf Konten zuordnen.' });
+    const person = store.staff.find((item) => item.id === staffAccountMatch[1]);
+    if (!person) return sendJson(response, 404, { error: 'Personalakte nicht gefunden.' });
+    const body = await readBody(request);
+    if (typeof body.userId !== 'string') return sendJson(response, 400, { error: 'Bitte ein Benutzerkonto oder „Kein Konto“ auswählen.' });
+    const linkedAccount = body.userId ? store.users.find((account) => account.id === body.userId) : null;
+    if (body.userId && !linkedAccount) return sendJson(response, 404, { error: 'Benutzerkonto nicht gefunden.' });
+    if (linkedAccount && store.staff.some((item) => item.id !== person.id && item.userId === linkedAccount.id)) {
+      return sendJson(response, 409, { error: 'Dieses Benutzerkonto ist bereits einer anderen Personalakte zugeordnet.' });
+    }
+    person.userId = linkedAccount?.id || '';
+    await persist();
+    return sendJson(response, 200, person);
   }
 
   const staffMatch = route.match(/^\/api\/staff\/([^/]+)\/actions$/);
@@ -843,11 +1202,11 @@ async function handleApi(request, response, url) {
     const person = store.staff.find((item) => item.id === staffMatch[1]);
     if (!person) return sendJson(response, 404, { error: 'Personalakte nicht gefunden.' });
     const body = await readBody(request);
-    if (!['Beförderung', 'Abmahnung', 'Entlassung', 'Versetzung'].includes(body.type)) return sendJson(response, 400, { error: 'Ungültige Personalmaßnahme.' });
+    if (!['Beförderung', 'Ernennung', 'Abmahnung', 'Entlassung', 'Versetzung'].includes(body.type)) return sendJson(response, 400, { error: 'Ungültige Personalmaßnahme.' });
     if (body.type === 'Entlassung' && person.status === 'Ausgeschieden') {
       return sendJson(response, 400, { error: 'Diese Person wurde bereits entlassen.' });
     }
-    if (body.type === 'Beförderung' || body.type === 'Versetzung') {
+    if (body.type === 'Beförderung' || body.type === 'Ernennung' || body.type === 'Versetzung') {
       person.role = requiredText(body.role, 'Neue Position', 100);
       if (body.department) person.department = String(body.department).slice(0, 100);
       if (!departments.includes(person.department)) return sendJson(response, 400, { error: 'Ungültige Abteilung.' });
@@ -867,6 +1226,14 @@ async function handleApi(request, response, url) {
     if (body.type === 'Entlassung') person.status = 'Ausgeschieden';
     person.actions.unshift({ type: body.type, text: requiredText(body.note, 'Begründung / Vermerk', 2000), at: new Date().toISOString(), by: user.displayName });
     await persist();
+    const staffNotification = {
+      Beförderung: ['promotions', 'Mitarbeiterbeförderung'],
+      Ernennung: ['appointments', 'Mitarbeiterernennung'],
+      Versetzung: ['staffTransfers', 'Personalversetzung'],
+    }[body.type];
+    if (staffNotification) {
+      await notifyDiscord(staffNotification[0], staffNotification[1], `${discordText(person.name)} · ${discordText(person.role)} · ${discordText(person.department)}. Bitte Vermerk im Mitarbeiterportal prüfen.`);
+    }
     return sendJson(response, 200, person);
   }
 
@@ -896,7 +1263,7 @@ async function handleApi(request, response, url) {
   return sendJson(response, 404, { error: 'API-Endpunkt nicht gefunden.' });
 }
 
-const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
+const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' };
 
 async function handleRequest(request, response) {
   const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
@@ -921,7 +1288,10 @@ loadStore().then(async () => {
   const server = http.createServer(handleRequest);
   server.listen(PORT, HOST, () => {
     console.log(`UKF Fichtenried läuft auf http://${HOST}:${PORT}`);
-    if (!process.env.DISCORD_WEBHOOK_URL) console.log('DISCORD_WEBHOOK_URL ist nicht gesetzt; Bewerbungen werden lokal gespeichert.');
+    if (!process.env.DISCORD_BOT_TOKEN) {
+      console.log('DISCORD_BOT_TOKEN ist nicht gesetzt; Discord-Benachrichtigungen an die konfigurierten Channels sind deaktiviert.');
+      if (process.env.DISCORD_WEBHOOK_URL) console.log('DISCORD_WEBHOOK_URL bleibt nur als Einzel-Webhook-Fallback für Bewerbungen, Anträge und Voranmeldungen aktiv.');
+    } else console.log('Discord-Bot-Token ist gesetzt; Channel-Benachrichtigungen sind aktiviert.');
   });
   const archiveTimer = setInterval(() => archiveExpiredDocuments().catch((error) => console.error('Dokumentenarchivierung fehlgeschlagen:', error)), 60_000);
   archiveTimer.unref();
