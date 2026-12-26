@@ -95,7 +95,7 @@ test('Voranmeldungen verlinken die Akte und zeigen die ausstehende Bettzuweisung
   const { context, modalRoot } = createPortal();
   vm.runInContext(`
     state.user = { displayName: 'Test', role: 'admin' };
-    state.prearrivals = [{ id: 'vor-1', patientId: 'patient-1', status: 'Neu', codename: 'Unbekannter Patient' }];
+    state.prearrivals = [{ id: 'vor-1', patientId: 'patient-1', status: 'Neu', codename: 'Unbekannter Patient', report: '<script>alert(1)</script>' }];
     state.patients = [{
       id: 'patient-1', prearrivalId: 'vor-1', codename: 'Unbekannter Patient',
       status: 'Voranmeldung', station: '', floor: '', bed: '', createdAt: new Date().toISOString(),
@@ -104,7 +104,13 @@ test('Voranmeldungen verlinken die Akte und zeigen die ausstehende Bettzuweisung
       rescueMedications: [], consults: [], surgeries: [], documents: [], events: []
     }];
   `, context);
-  assert.match(vm.runInContext('prearrivalsView()', context), /data-open-patient="patient-1"/);
+  const prearrivals = vm.runInContext('prearrivalsView()', context);
+  assert.match(prearrivals, /data-open-patient="patient-1"/);
+  assert.match(prearrivals, />Abgelehnt<\/option>/);
+  vm.runInContext('prearrivalDetail(state.prearrivals[0])', context);
+  assert.match(modalRoot.innerHTML, /Vollständiger Einsatzbericht/);
+  assert.match(modalRoot.innerHTML, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(modalRoot.innerHTML, /<script>/);
   assert.match(vm.runInContext('patientsView()', context), /Voranmeldung/);
   vm.runInContext('patientDetail(state.patients[0])', context);
   assert.match(modalRoot.innerHTML, /Bettzuweisung steht aus/);
@@ -112,4 +118,67 @@ test('Voranmeldungen verlinken die Akte und zeigen die ausstehende Bettzuweisung
   assert.match(modalRoot.innerHTML, /data-prearrival-detail="vor-1"/);
   assert.match(modalRoot.innerHTML, /Verdacht/);
   assert.match(modalRoot.innerHTML, /Medikament/);
+  assert.match(modalRoot.innerHTML, /data-patient-detail-tab="versorgung"/);
+  assert.doesNotMatch(modalRoot.innerHTML, /Vitalwerte<\/h3>/);
+  vm.runInContext("state.patientDetailTab = 'versorgung'", context);
+  vm.runInContext('patientDetail(state.patients[0])', context);
+  assert.match(modalRoot.innerHTML, /Vitalwerte<\/h3>/);
+  assert.doesNotMatch(modalRoot.innerHTML, /id="patient-edit-form"/);
+});
+
+test('Aufnahmeformular bietet ankreuzbares xABCDE ohne manuellen Übergabeanhang', async () => {
+  const { context, modalRoot } = createPortal();
+  vm.runInContext(`
+    ensureFloorPlan = async () => {};
+    destinationSelectorMarkup = () => '<div id="destination-selector"></div>';
+    state.patients = [{}];
+  `, context);
+
+  await vm.runInContext('admissionForm()', context);
+  const form = modalRoot.innerHTML;
+  assert.match(form, /xABCDE · strukturierte Ersteinschätzung/);
+  assert.match(form, /Patient intubiert/);
+  assert.match(form, /O₂ über Nasenbrille/);
+  assert.match(form, /O₂ über Maske/);
+  assert.match(form, /REA laufend/);
+  assert.match(form, /REA – ROSC erreicht/);
+  assert.doesNotMatch(form, /Rettungsdienstübergabeprotokoll anhängen/);
+  const xabcde = form.slice(form.indexOf('xABCDE · strukturierte Ersteinschätzung'), form.indexOf('Vitalwerte bei Aufnahme'));
+  assert.ok(xabcde.length > 0);
+  assert.doesNotMatch(xabcde, /name="(?:bloodPressure|pulse|temperature|oxygen|bloodGlucose|etco2|respiratoryRate)"/);
+  assert.match(form, /name="bloodPressure"/);
+  assert.match(form, /name="oxygen"/);
+});
+
+test('xABCDE-Auswahl und Zusatzbefund werden gemeinsam gespeichert und beim Bearbeiten erkannt', () => {
+  const { context } = createPortal();
+  const groups = [{
+    dataset: { xabcdeField: 'assessmentA' },
+    querySelectorAll() { return [{ value: 'Patient intubiert' }]; },
+    querySelector() { return { value: 'Zusätzlicher Atemwegsbefund' }; },
+  }];
+  context.testGroups = groups;
+  assert.equal(
+    vm.runInContext('xABCDEFormValues({ querySelectorAll: () => testGroups }).assessmentA', context),
+    'Patient intubiert\nZusätzlicher Atemwegsbefund',
+  );
+  const markup = vm.runInContext("xABCDESectionMarkup('a', 'rescueA', 'Patient intubiert\\nVorhandene Notiz')", context);
+  assert.match(markup, /value="Patient intubiert" checked/);
+  assert.match(markup, /Vorhandene Notiz/);
+});
+
+test('Interne Navigation gruppiert Anwendungen und stellt auf Mobilgeräten Unterbereiche bereit', () => {
+  const { context } = createPortal();
+  vm.runInContext(`
+    state.user = { role: 'admin', displayName: 'Test', canManageRequests: true };
+    state.view = 'patients';
+  `, context);
+
+  const layout = vm.runInContext("layout('<div>Inhalt</div>')", context);
+  assert.match(layout, /Patientenversorgung/);
+  assert.match(layout, /Personal & Verwaltung/);
+  assert.match(layout, /data-nav-group="versorgung"/);
+  assert.match(layout, /aria-label="Patientenversorgung"/);
+  assert.match(layout, /data-view="patients"/);
+  assert.match(layout, /data-view="floorplan"/);
 });

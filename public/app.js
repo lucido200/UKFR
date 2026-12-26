@@ -4,7 +4,7 @@ const toast = document.querySelector('#toast');
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   document.documentElement.style.colorScheme = theme;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#101713' : '#1d493d');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#111915' : '#153f30');
   localStorage.setItem('ukf-theme', theme);
 }
 
@@ -31,7 +31,7 @@ const state = {
   submissionQueries: { applications: '', requests: '' },
   statusFilter: 'Alle',
   consultStatusFilter: 'Angefragt',
-  patientDetailTab: 'akte',
+  patientDetailTab: 'uebersicht',
   wikiQuery: '',
   wikiActive: null,
   publicTab: 'start',
@@ -289,21 +289,35 @@ for (const [category, names] of Object.entries(opReportTemplateCatalog)) {
   }
 }
 const navigation = [
-  { id: 'dashboard', label: 'Übersicht', symbol: '⌂', roles: ['admin', 'personal', 'klinik'] },
-  { id: 'patients', label: 'Patienten', symbol: '＋', roles: ['admin', 'klinik'] },
-  { id: 'floorplan', label: 'Gebäudeplan', symbol: '▦', roles: ['admin', 'klinik'] },
-  { id: 'surgeries', label: 'OP-Plan', symbol: '◇', roles: ['admin', 'klinik'] },
-  { id: 'prearrivals', label: 'Voranmeldungen', symbol: 'R', roles: ['admin', 'klinik'] },
-  { id: 'wiki', label: 'Wiki', symbol: 'Rx', roles: ['admin', 'personal', 'klinik'] },
-  { id: 'applications', label: 'Bewerbungen', symbol: '▤', roles: ['admin', 'personal'] },
-  { id: 'requests', label: 'Anträge', symbol: '▧', roles: ['admin', 'klinik'], permission: 'canManageRequests' },
-  { id: 'consults', label: 'Konsile', symbol: '✚', roles: ['klinik'], permission: 'canManageConsults' },
-  { id: 'staff', label: 'Personal', symbol: '♙', roles: ['admin', 'personal'] },
-  { id: 'users', label: 'Benutzer', symbol: '⚙', roles: ['admin'] },
+  { id: 'dashboard', label: 'Übersicht', symbol: 'ÜB', roles: ['admin', 'personal', 'klinik'] },
+  { id: 'patients', label: 'Patienten', symbol: 'PA', roles: ['admin', 'klinik'] },
+  { id: 'floorplan', label: 'Belegung', symbol: 'PL', roles: ['admin', 'klinik'] },
+  { id: 'surgeries', label: 'OP-Plan', symbol: 'OP', roles: ['admin', 'klinik'] },
+  { id: 'prearrivals', label: 'Voranmeldungen', symbol: 'RD', roles: ['admin', 'klinik'] },
+  { id: 'consults', label: 'Konsile', symbol: 'KO', roles: ['klinik'], permission: 'canManageConsults' },
+  { id: 'applications', label: 'Bewerbungen', symbol: 'BW', roles: ['admin', 'personal'] },
+  { id: 'requests', label: 'Anträge', symbol: 'AN', roles: ['admin', 'klinik'], permission: 'canManageRequests' },
+  { id: 'staff', label: 'Personal', symbol: 'PE', roles: ['admin', 'personal'] },
+  { id: 'users', label: 'Benutzerkonten', symbol: 'BK', roles: ['admin'] },
+  { id: 'wiki', label: 'Medikamenten-Wiki', symbol: 'WI', roles: ['admin', 'personal', 'klinik'] },
+];
+const navigationSections = [
+  { id: 'start', label: 'Arbeitsplatz', shortLabel: 'Start', items: ['dashboard'] },
+  { id: 'versorgung', label: 'Patientenversorgung', shortLabel: 'Versorgung', items: ['patients', 'floorplan', 'surgeries', 'prearrivals', 'consults'] },
+  { id: 'verwaltung', label: 'Personal & Verwaltung', shortLabel: 'Verwaltung', items: ['applications', 'requests', 'staff', 'users'] },
+  { id: 'wissen', label: 'Fachwissen', shortLabel: 'Wissen', items: ['wiki'] },
 ];
 function navigationForCurrentUser() {
   return navigation.filter((item) => item.roles.includes(state.user.role)
     && (!item.permission || state.user[item.permission]));
+}
+
+function navigationSectionsForCurrentUser() {
+  const availableItems = navigationForCurrentUser();
+  return navigationSections.map((section) => ({
+    ...section,
+    items: availableItems.filter((item) => section.items.includes(item.id)),
+  })).filter((section) => section.items.length);
 }
 
 function canReviewPsychologicalRequests() {
@@ -489,15 +503,21 @@ function button(label, action, icon = '+', style = '') {
 }
 
 function layout(content) {
-  const items = navigationForCurrentUser();
-  const active = items.find((item) => item.id === state.view);
+  const sections = navigationSectionsForCurrentUser();
+  const activeSection = sections.find((section) => section.items.some((item) => item.id === state.view)) || sections[0];
+  const active = activeSection?.items.find((item) => item.id === state.view);
   const now = new Intl.DateTimeFormat('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date());
+  const desktopNavigation = sections.map((section) => `<section class="nav-section"><h2 class="nav-label">${section.label}</h2><div class="nav-list">${section.items.map((item) => `<button class="nav-item ${state.view === item.id ? 'active' : ''}" type="button" data-view="${item.id}" ${state.view === item.id ? 'aria-current="page"' : ''}><span class="nav-symbol" aria-hidden="true">${item.symbol}</span><span>${item.label}</span></button>`).join('')}</div></section>`).join('');
+  const mobileSections = sections.map((section) => `<button class="mobile-group-tab ${section.id === activeSection?.id ? 'active' : ''}" type="button" data-nav-group="${section.id}" aria-current="${section.id === activeSection?.id ? 'page' : 'false'}"><span class="mobile-group-symbol" aria-hidden="true">${section.id === activeSection?.id ? '•' : '·'}</span>${section.shortLabel}</button>`).join('');
+  const mobileSubnavigation = activeSection?.items.length > 1
+    ? `<nav class="mobile-subnav" aria-label="${activeSection.label}">${activeSection.items.map((item) => `<button class="mobile-subnav-item ${state.view === item.id ? 'active' : ''}" type="button" data-view="${item.id}" ${state.view === item.id ? 'aria-current="page"' : ''}>${item.label}</button>`).join('')}</nav>`
+    : '';
   return `<div class="app-layout"><aside class="sidebar">
     ${brand()}
-    <div class="nav-label">Apps</div>
-    <nav class="nav-list" aria-label="Hauptnavigation">${items.map((item) => `<button class="nav-item ${state.view === item.id ? 'active' : ''}" type="button" data-view="${item.id}"><span class="nav-symbol" aria-hidden="true">${item.symbol}</span><span>${item.label}</span></button>`).join('')}</nav>
+    <nav class="nav-groups" aria-label="Hauptnavigation">${desktopNavigation}</nav>
+    <nav class="mobile-group-nav" aria-label="Arbeitsbereiche">${mobileSections}</nav>
     <div class="sidebar-bottom"><div class="user-block"><span class="avatar">${escapeHtml(initials(state.user.displayName))}</span><span class="user-meta"><strong>${escapeHtml(state.user.displayName)}</strong><small>${roleLabels[state.user.role]}</small></span></div><button class="logout-button" type="button" data-action="logout" title="Abmelden">⏻&nbsp; Abmelden</button></div>
-  </aside><main class="main"><header class="topbar"><div class="window-controls" aria-hidden="true"><span></span><span></span><span></span></div><span class="crumb">${active?.label || 'Desktop'} <small>UKF Fichtenried</small></span><span class="topbar-date">${now}</span><div class="topbar-actions"><button class="theme-toggle" type="button" data-action="theme-toggle" title="${document.documentElement.dataset.theme === 'dark' ? 'Helles Design' : 'Dunkles Design'}" aria-label="Farbschema wechseln">${document.documentElement.dataset.theme === 'dark' ? '☀' : '☾'}</button><button class="topbar-logout" type="button" data-action="logout" title="Abmelden" aria-label="Abmelden">⏻</button></div></header><div class="content">${content}</div></main></div><div id="modal-root"></div>`;
+  </aside><main class="main"><header class="topbar"><div class="window-controls" aria-hidden="true"><span></span><span></span><span></span></div><span class="crumb">${active?.label || 'Desktop'} <small>${activeSection?.label || 'UKF Fichtenried'}</small></span><span class="topbar-date">${now}</span><div class="topbar-actions"><button class="theme-toggle" type="button" data-action="theme-toggle" title="${document.documentElement.dataset.theme === 'dark' ? 'Helles Design' : 'Dunkles Design'}" aria-label="Farbschema wechseln">${document.documentElement.dataset.theme === 'dark' ? '☀' : '☾'}</button><button class="topbar-logout" type="button" data-action="logout" title="Abmelden" aria-label="Abmelden">⏻</button></div></header>${mobileSubnavigation}<div class="content">${content}</div></main></div><div id="modal-root"></div>`;
 }
 
 function stat(label, value, tone = '') {
@@ -782,7 +802,7 @@ function openConsultDetail(consult) {
 }
 
 function prearrivalsView() {
-  const statuses = ['Neu', 'In Bearbeitung', 'Übernommen', 'Archiviert'];
+  const statuses = ['Neu', 'In Bearbeitung', 'Übernommen', 'Abgelehnt', 'Archiviert'];
   const rows = state.prearrivals.length
     ? `<div class="table-wrap"><table><thead><tr><th>Patient</th><th>Rettungsmittel</th><th>Zielbereich</th><th>Übergabe</th><th>Status</th><th></th></tr></thead><tbody>${state.prearrivals.map((item) => {
         const identity = item.codename || [item.firstName, item.lastName].filter(Boolean).join(' ') || 'Unbekannter Patient';
@@ -803,7 +823,10 @@ function prearrivalDetail(item) {
     const labels = { x: 'X · Kritische Blutung', a: 'A · Atemweg', b: 'B · Atmung', c: 'C · Kreislauf', d: 'D · Neurologie', e: 'E · Umgebung / Untersuchung' };
     return `<div class="abcde-item"><strong>${labels[key]}</strong><span>${escapeHtml(item.assessment?.[key] || 'Nicht dokumentiert')}</span></div>`;
   }).join('');
-  modal(identity, `<div class="record-grid"><div class="info-cell"><small>Status</small><strong>${escapeHtml(item.status)}</strong></div><div class="info-cell"><small>Rettungsmittel</small><strong>${escapeHtml(item.unit || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Melder/-in</small><strong>${escapeHtml(item.sender || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Kontakt</small><strong>${escapeHtml(item.contact || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Zielbereich</small><strong>${escapeHtml(item.destination || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Übergabezeit</small><strong>${formatDate(item.arrivalTime, true)}</strong></div><div class="info-cell"><small>Geschlecht</small><strong>${escapeHtml(item.gender || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Geburtsdatum / Alter</small><strong>${escapeHtml(age)}</strong></div></div><h3 class="section-title">Einsatz / Anamnese</h3><p>${escapeHtml(item.incident || 'Nicht angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Diagnose</h3><p>${escapeHtml(item.diagnosis || 'Nicht angegeben')}</p><h3 class="section-title">Maßnahmen</h3><p>${escapeHtml(item.interventions || 'Nicht angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Medikamente</h3><p>${escapeHtml(item.medications || 'Keine angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Allergien</h3><p>${escapeHtml(item.allergies || 'Nicht angegeben')}</p><h3 class="section-title">Vitalwerte</h3><div class="record-grid">${vitalItems}</div><h3 class="section-title">xABCDE</h3><div class="abcde-list">${assessment}</div><h3 class="section-title">Zusatznotiz</h3><p>${escapeHtml(item.note || 'Keine Zusatznotiz')}</p>`, false, 'Rettungsdienst-Voranmeldung');
+  const reportSection = item.report
+    ? `<h3 class="section-title">Vollständiger Einsatzbericht</h3><div class="prearrival-full-report">${escapeHtml(item.report)}</div>`
+    : '';
+  modal(identity, `<div class="record-grid"><div class="info-cell"><small>Status</small><strong>${escapeHtml(item.status)}</strong></div><div class="info-cell"><small>Rettungsmittel</small><strong>${escapeHtml(item.unit || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Melder/-in</small><strong>${escapeHtml(item.sender || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Kontakt</small><strong>${escapeHtml(item.contact || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Zielbereich</small><strong>${escapeHtml(item.destination || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Übergabezeit</small><strong>${formatDate(item.arrivalTime, true)}</strong></div><div class="info-cell"><small>Geschlecht</small><strong>${escapeHtml(item.gender || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Geburtsdatum / Alter</small><strong>${escapeHtml(age)}</strong></div></div><h3 class="section-title">Einsatz / Anamnese</h3><p>${escapeHtml(item.incident || 'Nicht angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Diagnose</h3><p>${escapeHtml(item.diagnosis || 'Nicht angegeben')}</p><h3 class="section-title">Maßnahmen</h3><p>${escapeHtml(item.interventions || 'Nicht angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Medikamente</h3><p>${escapeHtml(item.medications || 'Keine angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Allergien</h3><p>${escapeHtml(item.allergies || 'Nicht angegeben')}</p><h3 class="section-title">Vitalwerte</h3><div class="record-grid">${vitalItems}</div><h3 class="section-title">xABCDE</h3><div class="abcde-list">${assessment}</div><h3 class="section-title">Zusatznotiz</h3><p>${escapeHtml(item.note || 'Keine Zusatznotiz')}</p>${reportSection}`, false, 'Rettungsdienst-Voranmeldung');
 }
 
 function staffView() {
@@ -891,6 +914,8 @@ function modal(title, content, narrow = false, eyebrow = 'Klinikportal') {
 
 function field(label, name, options = {}) {
   const { type = 'text', required = false, value = '', placeholder = '', full = false, choices = [], min = '', step = '', maxLength = '' } = options;
+  const xabcdeField = /^rescue([XABCDE])$/.exec(name);
+  if (xabcdeField) return xABCDESectionMarkup(xabcdeField[1].toLowerCase(), name, value);
   const resolvedStep = step || (type === 'datetime-local' ? '60' : '');
   const common = `lang="de" id="field-${name}" name="${name}" ${required ? 'required' : ''} ${min ? `min="${min}"` : ''} ${resolvedStep ? `step="${resolvedStep}"` : ''} ${maxLength ? `maxlength="${maxLength}"` : ''}`;
   let control;
@@ -906,6 +931,32 @@ function field(label, name, options = {}) {
 
 function formSection(title, fields) {
   return `<section class="form-section full"><h3>${escapeHtml(title)}</h3><div class="form-grid">${fields}</div></section>`;
+}
+
+const xABCDECriteria = {
+  x: { label: 'Kritische Blutung', options: ['Keine kritische Blutung sichtbar', 'Kritische Blutung vorhanden'] },
+  a: { label: 'Atemweg', options: ['Atemweg frei', 'Patient spricht', 'Mundraum kontrolliert', 'Atemweg bedroht oder verlegt', 'Patient intubiert', 'Atemwegshilfe eingesetzt', 'HWS-Schutz erforderlich'] },
+  b: { label: 'Atmung', options: ['Atemarbeit unauffällig', 'Atemnot oder erhöhte Atemarbeit', 'Zyanose', 'Atemgeräusche auffällig', 'O₂ über Nasenbrille', 'O₂ über Maske', 'Beatmung unterstützt'] },
+  c: { label: 'Kreislauf', options: ['Periphere Pulse tastbar', 'Periphere Pulse nicht tastbar', 'Zentraler Puls tastbar', 'Rekapillarisierungszeit verlängert', 'Blässe / kaltschweißig / marmoriert', 'Schockzeichen', 'Weitere Blutung vermutet', 'REA laufend', 'REA – ROSC erreicht'] },
+  d: { label: 'Neurologie', options: ['Wach / spontan ansprechbar', 'Reaktion auf Ansprache', 'Reaktion auf Schmerzreiz', 'Keine Reaktion', 'Orientiert', 'Desorientiert', 'Neurologische Auffälligkeit', 'Krampfanfall'] },
+  e: { label: 'Umgebung / Untersuchung', options: ['Ganzkörperuntersuchung erfolgt', 'Verletzung oder Auffälligkeit festgestellt', 'Unterkühlung / Wärmeverlust droht', 'Wärmeerhalt durchgeführt'] },
+};
+
+function xABCDESectionMarkup(section, fieldName, value = '') {
+  const criteria = xABCDECriteria[section];
+  const lines = String(value || '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const selected = new Set(lines);
+  const notes = lines.filter((line) => !criteria.options.includes(line));
+  const checkboxes = criteria.options.map((option) => `<label class="check-label"><input type="checkbox" data-xabcde-option value="${escapeHtml(option)}" ${selected.has(option) ? 'checked' : ''}> ${escapeHtml(option)}</label>`).join('');
+  return `<fieldset class="xabcde-group full" data-xabcde-field="${fieldName}"><legend><strong>${section.toUpperCase()} · ${criteria.label}</strong></legend><div class="xabcde-options">${checkboxes}</div>${field('Zusätzlicher Befund', `${fieldName}Note`, { type: 'textarea', value: notes.join('\n'), full: true, maxLength: 2000 })}</fieldset>`;
+}
+
+function xABCDEFormValues(form) {
+  return Object.fromEntries([...form.querySelectorAll('[data-xabcde-field]')].map((group) => {
+    const checked = [...group.querySelectorAll('[data-xabcde-option]:checked')].map((input) => input.value);
+    const note = group.querySelector('textarea').value.trim();
+    return [group.dataset.xabcdeField, [...checked, ...(note ? [note] : [])].join('\n')];
+  }));
 }
 
 function diagnosisForm() {
@@ -994,14 +1045,22 @@ function patientDetail(patient) {
     ? '<div class="modal-actions"><button class="button small" type="button" data-patient-action="transfer">Bett zuweisen und aufnehmen</button></div>'
     : '';
   const contentWithRescue = `${prearrivalNotice}${assignment}${content.replace('<h3 class="section-title">Notfallkontakte und Angehörige</h3>', `${rescueSection}<h3 class="section-title">Notfallkontakte und Angehörige</h3>`)}`;
-  const tabBar = `<div class="floor-tabs patient-detail-tabs" role="tablist" aria-label="Akte"><button type="button" class="floor-tab ${state.patientDetailTab === 'akte' ? 'active' : ''}" data-patient-detail-tab="akte" role="tab">Akte</button><button type="button" class="floor-tab ${state.patientDetailTab === 'operationen' ? 'active' : ''}" data-patient-detail-tab="operationen" role="tab">Operationen</button><button type="button" class="floor-tab ${state.patientDetailTab === 'dokumente' ? 'active' : ''}" data-patient-detail-tab="dokumente" role="tab">Dokumente</button></div>`;
-  let tabContent = contentWithRescue;
-  if (state.patientDetailTab === 'operationen') {
-    tabContent = `<h3 class="section-title">Operationen</h3><div class="history-list">${surgeries}</div>`;
-  } else if (state.patientDetailTab === 'dokumente') {
-    tabContent = `<h3 class="section-title">Dokumente</h3>${documents}`;
-  }
-  modal(escapeHtml(patientDisplayName(patient)), `${tabBar}${tabContent}`, false, 'Patientenakte');
+  const patientSections = contentWithRescue.split(/(?=<h3 class="section-title">)/);
+  const patientTabs = [
+    { id: 'uebersicht', label: 'Übersicht', sections: ['Aufnahmegrund', 'Diagnosen und Verdachtsdiagnosen'] },
+    { id: 'versorgung', label: 'Versorgung', sections: ['Vitalwerte', 'Vitalverlauf', 'Rettungsdienstprotokoll · xABCDE'] },
+    { id: 'kontakte', label: 'Kontakte', sections: ['Notfallkontakte und Angehörige'] },
+    { id: 'bearbeiten', label: 'Akte bearbeiten', sections: ['Akte bearbeiten'] },
+    { id: 'verlauf', label: 'Verlauf & Dokumente', sections: ['Konsile', 'Operationen', 'Dokumente', 'Akte · Verlauf'] },
+  ];
+  const activeTab = patientTabs.some((tab) => tab.id === state.patientDetailTab) ? state.patientDetailTab : 'uebersicht';
+  const selectedTab = patientTabs.find((tab) => tab.id === activeTab);
+  const tabBar = `<div class="floor-tabs patient-detail-tabs" role="tablist" aria-label="Patientenakte">${patientTabs.map((tab) => `<button type="button" id="patient-tab-${tab.id}" class="floor-tab ${activeTab === tab.id ? 'active' : ''}" data-patient-detail-tab="${tab.id}" role="tab" aria-selected="${activeTab === tab.id}" aria-controls="patient-detail-tab-content">${tab.label}</button>`).join('')}</div>`;
+  const tabContent = patientSections.filter((section) => {
+    const heading = section.match(/^<h3 class="section-title">([^<]+)<\/h3>/);
+    return heading ? selectedTab.sections.includes(heading[1]) : activeTab === 'uebersicht';
+  }).join('');
+  modal(escapeHtml(patientDisplayName(patient)), `${tabBar}<div id="patient-detail-tab-content" class="patient-detail-content" role="tabpanel" aria-labelledby="patient-tab-${activeTab}">${tabContent}</div>`, false, 'Patientenakte');
 }
 
 function vitalChart(patient, metric) {
@@ -1134,7 +1193,7 @@ function printPatientDocument(patient, document) {
   const opMeta = document.type === 'OP-Bericht'
     ? `<div class="meta">Vorlage: ${escapeHtml(document.template)} · Durchführung: ${formatDate(document.performedAt, true)} · Operateur/-in: ${escapeHtml(document.surgeon)} · Assistenz: ${escapeHtml(document.assistant || 'Nicht angegeben')} · Anästhesie: ${escapeHtml(document.anesthesia || 'Nicht angegeben')}</div>`
     : `<div class="meta">An: ${escapeHtml(document.recipient)} · Freigegeben am ${formatDate(document.approvedAt, true)}</div>`;
-  printWindow.document.write(`<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${escapeHtml(document.title)}</title><style>body{max-width:780px;margin:48px auto;padding:0 36px;color:#1c2921;font:14px/1.55 Georgia,serif}header{border-bottom:2px solid #168153;padding-bottom:18px;margin-bottom:28px}h1{font-size:26px;margin:0 0 8px}h2{font:700 13px Arial,sans-serif;border-bottom:1px solid #dce5dd;padding-bottom:5px;margin:24px 0 8px}.meta{color:#5e6d62;font:12px Arial,sans-serif}.patient{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px;padding:14px;background:#f2f6f1}.signature{margin-top:50px;border-top:1px solid #65756a;width:260px;padding-top:8px;font:12px Arial,sans-serif}@media print{body{margin:0 auto;padding:20mm 12mm}.no-print{display:none}}</style></head><body><header><div class="meta">Universitätsklinikum Fichtenried · ${document.type === 'OP-Bericht' ? 'Operationsbericht' : document.type === 'Entlassungsbrief' ? 'Entlassungsbrief' : 'Ärztlicher Bericht'}</div><h1>${escapeHtml(document.title)}</h1>${opMeta}</header><div class="patient"><div><strong>Patient</strong><br>${escapeHtml(patient.firstName)} ${escapeHtml(patient.lastName)}</div><div><strong>Geburtsdatum</strong><br>${escapeHtml(patient.dob || 'Nicht angegeben')}</div><div><strong>Blutgruppe</strong><br>${escapeHtml(patient.bloodType || 'Nicht angegeben')}</div><div><strong>Allergien</strong><br>${escapeHtml(patient.allergies || 'Keine dokumentiert')}</div><div><strong>Vitalwerte</strong><br>RR ${escapeHtml(vitals.bloodPressure || '–')} · Puls ${escapeHtml(vitals.pulse || '–')} · Temp. ${escapeHtml(vitals.temperature || '–')} · SpO₂ ${escapeHtml(vitals.oxygen || '–')}</div></div>${section(document.type === 'OP-Bericht' ? 'Diagnose / Indikation' : 'Diagnose(n)', document.diagnosis)}${section(document.type === 'OP-Bericht' ? 'Operationsbefund' : 'Befunde', document.findings)}${section(document.type === 'OP-Bericht' ? 'Durchführung' : 'Behandlungen und Maßnahmen', document.treatment)}${section(document.type === 'OP-Bericht' ? 'Verlauf und Nachsorge' : 'Klinischer Verlauf', document.course)}${section('Empfehlungen und Nachsorge', document.recommendations)}<div class="signature">${escapeHtml(document.treatingDoctorName || document.surgeon || document.createdByName)}<br>${document.type === 'OP-Bericht' ? 'Operateur/-in · elektronisch dokumentiert' : 'Behandelnder Arzt · elektronisch freigegeben'}</div><p class="meta">Erstellt am ${formatDate(document.createdAt, true)} · Dieses Dokument enthält vertrauliche Patientendaten.</p><script>window.addEventListener('load',()=>setTimeout(()=>window.print(),200));</script></body></html>`);
+  printWindow.document.write(`<!doctype html><html lang="de"><head><meta charset="utf-8"><title>${escapeHtml(document.title)}</title><style>body{max-width:780px;margin:48px auto;padding:0 36px;color:#1c2921;font:14px/1.55 Arial,sans-serif}header{border-bottom:2px solid #168153;padding-bottom:18px;margin-bottom:28px}h1{font-size:26px;margin:0 0 8px}h2{font:700 13px Arial,sans-serif;border-bottom:1px solid #dce5dd;padding-bottom:5px;margin:24px 0 8px}.meta{color:#5e6d62;font:12px Arial,sans-serif}.patient{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px;padding:14px;background:#f2f6f1}.signature{margin-top:50px;border-top:1px solid #65756a;width:260px;padding-top:8px;font:12px Arial,sans-serif}@media print{body{margin:0 auto;padding:20mm 12mm}.no-print{display:none}}</style></head><body><header><div class="meta">Universitätsklinikum Fichtenried · ${document.type === 'OP-Bericht' ? 'Operationsbericht' : document.type === 'Entlassungsbrief' ? 'Entlassungsbrief' : 'Ärztlicher Bericht'}</div><h1>${escapeHtml(document.title)}</h1>${opMeta}</header><div class="patient"><div><strong>Patient</strong><br>${escapeHtml(patient.firstName)} ${escapeHtml(patient.lastName)}</div><div><strong>Geburtsdatum</strong><br>${escapeHtml(patient.dob || 'Nicht angegeben')}</div><div><strong>Blutgruppe</strong><br>${escapeHtml(patient.bloodType || 'Nicht angegeben')}</div><div><strong>Allergien</strong><br>${escapeHtml(patient.allergies || 'Keine dokumentiert')}</div><div><strong>Vitalwerte</strong><br>RR ${escapeHtml(vitals.bloodPressure || '–')} · Puls ${escapeHtml(vitals.pulse || '–')} · Temp. ${escapeHtml(vitals.temperature || '–')} · SpO₂ ${escapeHtml(vitals.oxygen || '–')}</div></div>${section(document.type === 'OP-Bericht' ? 'Diagnose / Indikation' : 'Diagnose(n)', document.diagnosis)}${section(document.type === 'OP-Bericht' ? 'Operationsbefund' : 'Befunde', document.findings)}${section(document.type === 'OP-Bericht' ? 'Durchführung' : 'Behandlungen und Maßnahmen', document.treatment)}${section(document.type === 'OP-Bericht' ? 'Verlauf und Nachsorge' : 'Klinischer Verlauf', document.course)}${section('Empfehlungen und Nachsorge', document.recommendations)}<div class="signature">${escapeHtml(document.treatingDoctorName || document.surgeon || document.createdByName)}<br>${document.type === 'OP-Bericht' ? 'Operateur/-in · elektronisch dokumentiert' : 'Behandelnder Arzt · elektronisch freigegeben'}</div><p class="meta">Erstellt am ${formatDate(document.createdAt, true)} · Dieses Dokument enthält vertrauliche Patientendaten.</p><script>window.addEventListener('load',()=>setTimeout(()=>window.print(),200));</script></body></html>`);
   printWindow.document.close();
   printWindow.focus();
 }
@@ -1172,11 +1231,49 @@ async function admissionForm() {
   state.destinationCategory = '';
   state.selectedRoomId = null;
   state.selectedBedId = null;
-  const handoffFields = `${field('Rettungsmittel / Organisation', 'rescueUnit', { placeholder: 'z. B. RTH 1 / RTW 3' })}${field('Übergabende Person', 'rescueTeam', { placeholder: 'Name oder Funkkennung' })}${field('Übergabezeit', 'rescueArrival', { type: 'datetime-local' })}${field('Einsatzgrund / Anamnese', 'rescueIncident', { type: 'textarea', full: true })}${field('Maßnahmen / Notfallprotokoll', 'rescueInterventions', { type: 'textarea', full: true })}${field('Zusätzliche Übergabenotiz', 'rescueTransferNote', { type: 'textarea', full: true })}${field('X · kritische Blutung', 'assessmentX', { type: 'textarea' })}${field('A · Atemweg', 'assessmentA', { type: 'textarea' })}${field('B · Atmung', 'assessmentB', { type: 'textarea' })}${field('C · Kreislauf', 'assessmentC', { type: 'textarea' })}${field('D · Neurologie', 'assessmentD', { type: 'textarea' })}${field('E · Umgebung / Untersuchung', 'assessmentE', { type: 'textarea' })}`;
-  const form = `<form id="admission-form" class="form-grid">${formSection('Stammdaten', `${field('Vorname', 'firstName', { placeholder: 'Wenn bekannt' })}${field('Nachname', 'lastName', { placeholder: 'Wenn bekannt' })}<div class="field full"><label class="check-label"><input type="checkbox" name="codenameUse" value="true"> Deckname verwenden</label></div><input type="hidden" name="codename" value=""><div id="estimated-age-field" style="display:none">${field('Ungefähres Alter in Jahren', 'estimatedAge', { type: 'number', min: '0', step: '1', placeholder: 'z. B. 45' })}</div><div class="field full"><label class="check-label"><input type="checkbox" name="dobUnknown" value="true"> Geburtsdatum unbekannt</label></div>${field('Geburtsdatum', 'dob', { type: 'date', full: true })}${field('Geschlecht', 'gender', { choices: ['Weiblich', 'Männlich', 'Divers', 'Keine Angabe'] })}${field('Patientenklasse', 'triageCategory', { choices: ['SKI', 'SKII', 'SKIII', 'SKIV'] })}`)}${formSection('Aufnahmegrund und Diagnosen', `${field('Aufnahmegrund / Beschwerden', 'admissionReason', { required: true, type: 'textarea', full: true, placeholder: 'Beschwerden, Verlauf und Anlass der Vorstellung' })}${field('Verdachtsdiagnose bei Aufnahme', 'initialDiagnosis', { full: true, placeholder: 'Optional' })}${field('Begründung der Verdachtsdiagnose', 'initialDiagnosisJustification', { type: 'textarea', full: true, placeholder: 'Befunde oder Symptome, auf denen der Verdacht beruht' })}`)}${formSection('Aufnahmeziel', `<div class="field full"><label>Zielbereich und Bettplatz</label>${destinationSelectorMarkup('admission')}</div>`)}${formSection('Medizinische Angaben', `${field('Versicherung', 'insurance')}${field('Blutgruppe', 'bloodType', { choices: ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', '0+', '0-', 'Unbekannt'] })}${field('Allergien / Unverträglichkeiten', 'allergies', { full: true, placeholder: 'Keine bekannt oder Details eintragen' })}`)}${formSection('Notfallkontakte und Angehörige', `${field('Kontaktperson', 'emergencyName')}${field('Beziehung', 'emergencyRelation')}${field('Telefon', 'emergencyPhone', { type: 'tel' })}`)}<div class="field full"><label class="check-label"><input type="checkbox" name="rescueHandOff" value="true"> Rettungsdienstübergabeprotokoll anhängen</label></div><div id="rescue-hand-off-fields" class="form-section full" style="display:none"><h3>Rettungsdienstübergabe</h3><div class="form-grid">${handoffFields}</div></div>${formSection('Vitalwerte bei Aufnahme', `${field('Blutdruck', 'bloodPressure', { placeholder: '120/80 mmHg' })}${field('Puls', 'pulse', { placeholder: 'Schläge/min' })}${field('Temperatur', 'temperature', { placeholder: '°C' })}${field('Sauerstoffsättigung', 'oxygen', { placeholder: '%' })}${field('Blutzucker', 'bloodGlucose', { placeholder: 'mg/dL' })}${field('ETCO₂', 'etco2', { placeholder: 'mmHg' })}${field('Atemfrequenz', 'respiratoryRate', { placeholder: 'Atemzüge/min' })}`)}<div class="form-actions"><span class="hint">Nur fiktive Daten für das FiveM-Rollenspiel eintragen.</span><button class="button" type="submit" disabled>Aufnahme speichern</button></div></form>`;
-  modal('Neue Aufnahme', form, false, 'Patientenaufnahme');
-}
 
+  const sections = [
+    formSection('Stammdaten', `
+      ${field('Vorname', 'firstName', { placeholder: 'Wenn bekannt' })}
+      ${field('Nachname', 'lastName', { placeholder: 'Wenn bekannt' })}
+      <div class="field full"><label class="check-label"><input type="checkbox" name="codenameUse" value="true"> Deckname verwenden</label></div>
+      <input type="hidden" name="codename" value="">
+      <div id="estimated-age-field" style="display:none">${field('Ungefähres Alter in Jahren', 'estimatedAge', { type: 'number', min: '0', step: '1', placeholder: 'z. B. 45' })}</div>
+      <div class="field full"><label class="check-label"><input type="checkbox" name="dobUnknown" value="true"> Geburtsdatum unbekannt</label></div>
+      ${field('Geburtsdatum', 'dob', { type: 'date', full: true })}
+      ${field('Geschlecht', 'gender', { choices: ['Weiblich', 'Männlich', 'Divers', 'Keine Angabe'] })}
+      ${field('Patientenklasse', 'triageCategory', { choices: ['SKI', 'SKII', 'SKIII', 'SKIV'] })}
+    `),
+    formSection('Aufnahmegrund und Diagnosen', `
+      ${field('Aufnahmegrund / Beschwerden', 'admissionReason', { required: true, type: 'textarea', full: true, placeholder: 'Beschwerden, Verlauf und Anlass der Vorstellung' })}
+      ${field('Verdachtsdiagnose bei Aufnahme', 'initialDiagnosis', { full: true, placeholder: 'Optional' })}
+      ${field('Begründung der Verdachtsdiagnose', 'initialDiagnosisJustification', { type: 'textarea', full: true, placeholder: 'Befunde oder Symptome, auf denen der Verdacht beruht' })}
+    `),
+    formSection('Aufnahmeziel', `<div class="field full"><label>Zielbereich und Bettplatz</label>${destinationSelectorMarkup('admission')}</div>`),
+    formSection('Medizinische Angaben', `
+      ${field('Versicherung', 'insurance')}
+      ${field('Blutgruppe', 'bloodType', { choices: ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', '0+', '0-', 'Unbekannt'] })}
+      ${field('Allergien / Unverträglichkeiten', 'allergies', { full: true, placeholder: 'Keine bekannt oder Details eintragen' })}
+    `),
+    formSection('Notfallkontakte und Angehörige', `
+      ${field('Kontaktperson', 'emergencyName')}
+      ${field('Beziehung', 'emergencyRelation')}
+      ${field('Telefon', 'emergencyPhone', { type: 'tel' })}
+    `),
+    formSection('xABCDE · strukturierte Ersteinschätzung', `<p class="hint full">Befunde und Maßnahmen dokumentieren; Vitalwerte werden separat erfasst.</p>${['x', 'a', 'b', 'c', 'd', 'e'].map((section) => xABCDESectionMarkup(section, `assessment${section.toUpperCase()}`)).join('')}`),
+    formSection('Vitalwerte bei Aufnahme', `
+      ${field('Blutdruck', 'bloodPressure', { placeholder: '120/80 mmHg' })}
+      ${field('Puls', 'pulse', { placeholder: 'Schläge/min' })}
+      ${field('Temperatur', 'temperature', { placeholder: '°C' })}
+      ${field('Sauerstoffsättigung', 'oxygen', { placeholder: '%' })}
+      ${field('Blutzucker', 'bloodGlucose', { placeholder: 'mg/dL' })}
+      ${field('ETCO₂', 'etco2', { placeholder: 'mmHg' })}
+      ${field('Atemfrequenz', 'respiratoryRate', { placeholder: 'Atemzüge/min' })}
+    `),
+    '<div class="form-actions"><span class="hint">Nur fiktive Daten für das FiveM-Rollenspiel eintragen.</span><button class="button" type="submit" disabled>Aufnahme speichern</button></div>',
+  ];
+  modal('Neue Aufnahme', `<form id="admission-form" class="form-grid">${sections.join('')}</form>`, false, 'Patientenaufnahme');
+}
 function addStaffForm() {
   const allRoles = Object.values(departmentRoles).flat();
   const accountField = state.user.role === 'admin' ? staffAccountSelect() : '';
@@ -1230,7 +1327,12 @@ function applicationDetail(item) {
 }
 
 function formData(form) {
-  return Object.fromEntries(new FormData(form).entries());
+  const data = Object.fromEntries(new FormData(form).entries());
+  for (const [fieldName, value] of Object.entries(xABCDEFormValues(form))) {
+    data[fieldName] = value;
+    delete data[`${fieldName}Note`];
+  }
+  return data;
 }
 
 async function submitForm(form) {
@@ -1480,6 +1582,13 @@ app.addEventListener('click', async (event) => {
       state.publicTab = 'start';
       render();
     }
+    return;
+  }
+  const sectionButton = event.target.closest('[data-nav-group]');
+  if (sectionButton) {
+    const section = navigationSectionsForCurrentUser().find((item) => item.id === sectionButton.dataset.navGroup);
+    if (!section || section.items.some((item) => item.id === state.view)) return;
+    await loadView(section.items[0].id);
     return;
   }
   const surgeryAction = event.target.closest('[data-surgery-action]');
@@ -1780,7 +1889,10 @@ app.addEventListener('change', async (event) => {
       const updated = await api(`/api/prearrivals/${item.id}`, { method: 'PATCH', body: { status: event.target.value } });
       Object.assign(item, updated);
       showToast('Voranmeldungsstatus aktualisiert.');
-    } catch (error) { showToast(error.message, true); }
+    } catch (error) {
+      event.target.value = item.status;
+      showToast(error.message, true);
+    }
   }
   if (event.target.name === 'codenameUse' && (event.target.closest('#admission-form') || event.target.closest('#patient-edit-form'))) {
     const form = event.target.closest('form');
@@ -1801,10 +1913,6 @@ app.addEventListener('change', async (event) => {
     form.elements.dob.value = '';
     const ageField = form.querySelector('#estimated-age-field');
     if (ageField) ageField.style.display = event.target.checked ? 'grid' : 'none';
-  }
-  if (event.target.name === 'rescueHandOff' && event.target.closest('#admission-form')) {
-    const fields = event.target.closest('#admission-form').querySelector('#rescue-hand-off-fields');
-    if (fields) fields.style.display = event.target.checked ? 'block' : 'none';
   }
   if ((event.target.name === 'department' || event.target.name === 'role') && event.target.closest('#staff-action-form')) {
     const form = event.target.closest('#staff-action-form');

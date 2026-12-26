@@ -61,6 +61,71 @@ test('Schnittstelle verweigert Anfragen ohne konfigurierten Schlüssel', async (
   assert.equal(response.status, 503);
 });
 
+test('Übermittlung speichert den vollständigen Bericht und stellt den Status für Liora bereit', async (t) => {
+  const { base } = await fixture(t, 'fictional-test-key');
+  const externalId = 'liora-550e8400-e29b-41d4-a716-446655440000';
+  const payload = { externalId, report: 'Fiktiver Einsatzbericht\nZeile zwei' };
+  const post = (body, key = 'fictional-test-key') => request(base, '/api/prearrivals', { method: 'POST', body, key });
+
+  assert.equal((await request(base, '/api/prearrivals/status', {
+    method: 'POST', key: 'wrong', body: { externalId },
+  })).status, 401);
+  assert.equal((await request(base, '/api/prearrivals/status', {
+    method: 'POST', key: 'fictional-test-key', body: { externalId: 'liora-not-a-uuid' },
+  })).status, 400);
+  assert.equal((await post({ externalId: 'case-too-long-report', report: 'x'.repeat(50001) })).status, 400);
+
+  const created = await post(payload);
+  assert.equal(created.status, 201);
+  assert.equal(created.body.status, 'Neu');
+  const duplicate = await post(payload);
+  assert.equal(duplicate.status, 200);
+  assert.equal(duplicate.body.status, 'Neu');
+  assert.equal(duplicate.body.id, created.body.id);
+  assert.equal((await post({ ...payload, report: 'Geänderter Bericht' })).status, 409);
+
+  const setup = await request(base, '/api/setup', {
+    method: 'POST', body: { username: 'admin', displayName: 'Test', password: 'test-password-123' },
+  });
+  assert.equal(setup.status, 201);
+  const cookie = setup.headers.get('set-cookie').split(';')[0];
+  const prearrivals = await request(base, '/api/prearrivals', { cookie });
+  assert.equal(prearrivals.body[0].report, payload.report);
+
+  const statusRequest = () => request(base, '/api/prearrivals/status', {
+    method: 'POST', key: 'fictional-test-key', body: { externalId },
+  });
+  const initialStatus = await statusRequest();
+  assert.equal(initialStatus.status, 200);
+  assert.deepEqual(initialStatus.body, { ok: true, id: created.body.id, status: 'Neu' });
+
+  const updated = await request(base, `/api/prearrivals/${created.body.id}`, {
+    method: 'PATCH', cookie, body: { status: 'In Bearbeitung' },
+  });
+  assert.equal(updated.status, 200);
+  assert.equal((await statusRequest()).body.status, 'In Bearbeitung');
+
+  const rejectedBeforeAdmission = await request(base, `/api/prearrivals/${created.body.id}`, {
+    method: 'PATCH', cookie, body: { status: 'Abgelehnt' },
+  });
+  assert.equal(rejectedBeforeAdmission.status, 200);
+  assert.equal((await statusRequest()).body.status, 'Abgelehnt');
+  await request(base, `/api/prearrivals/${created.body.id}`, {
+    method: 'PATCH', cookie, body: { status: 'In Bearbeitung' },
+  });
+
+  const patient = (await request(base, '/api/patients', { cookie })).body[0];
+  const transfer = await request(base, `/api/patients/${patient.id}/actions`, {
+    method: 'PATCH', cookie, body: { type: 'transfer', destinationCategory: 'Schockraum', roomId: '7', bedId: '7-1' },
+  });
+  assert.equal(transfer.status, 200);
+  const rejectedAfterAdmission = await request(base, `/api/prearrivals/${created.body.id}`, {
+    method: 'PATCH', cookie, body: { status: 'Abgelehnt' },
+  });
+  assert.equal(rejectedAfterAdmission.status, 409);
+  assert.equal((await statusRequest()).body.status, 'In Bearbeitung');
+});
+
 test('Voranmeldung erstellt genau eine Akte ohne Bett und erlaubt spätere Aufnahme', async (t) => {
   const { base, directory } = await fixture(t, 'fictional-test-key');
   const post = (body, key = 'fictional-test-key') => request(base, '/api/prearrivals', { method: 'POST', body, key });
@@ -122,4 +187,30 @@ test('Voranmeldung erstellt genau eine Akte ohne Bett und erlaubt spätere Aufna
   assert.equal(occupied.status, 409);
   const after = await request(base, '/api/patients', { cookie });
   assert.equal(after.body.find((item) => item.id === second.body.patientId).status, 'Voranmeldung');
+});
+
+test('Manuelle Patientenaufnahme speichert xABCDE getrennt von Vitalwerten ohne Übergabeanhang', async (t) => {
+  const { base } = await fixture(t);
+  const setup = await request(base, '/api/setup', {
+    method: 'POST', body: { username: 'admin', displayName: 'Test', password: 'test-password-123' },
+  });
+  assert.equal(setup.status, 201);
+  const cookie = setup.headers.get('set-cookie').split(';')[0];
+
+  const admission = await request(base, '/api/patients', {
+    method: 'POST',
+    cookie,
+    body: {
+      firstName: 'Test', lastName: 'Patient', admissionReason: 'Testaufnahme',
+      roomId: '7', bedId: '7-1', destinationCategory: 'Schockraum',
+      assessmentA: 'Patient intubiert', assessmentB: 'O₂ über Nasenbrille',
+      pulse: '80', oxygen: '98', rescueHandOff: 'true', rescueUnit: 'RTW 1',
+    },
+  });
+  assert.equal(admission.status, 201);
+  assert.equal(admission.body.rescueProtocol.a, 'Patient intubiert');
+  assert.equal(admission.body.rescueProtocol.b, 'O₂ über Nasenbrille');
+  assert.equal(admission.body.vitals.pulse, '80');
+  assert.equal(admission.body.vitals.oxygen, '98');
+  assert.deepEqual(admission.body.rescueHandoff, { enabled: false });
 });

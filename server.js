@@ -566,19 +566,32 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { user: user ? publicUser(user) : null });
   }
 
-  if (route === '/api/prearrivals' && method === 'POST') {
+  if ((route === '/api/prearrivals' || route === '/api/prearrivals/status') && method === 'POST') {
     const apiKey = process.env.RETTUNGSDIENST_API_KEY;
     if (!apiKey || !apiKey.trim()) {
       return sendJson(response, 503, { error: 'Die Rettungsdienst-Schnittstelle ist nicht konfiguriert.' });
     }
     const suppliedKey = request.headers['x-api-key'] || request.headers.authorization?.replace(/^Bearer\s+/i, '');
-    if (suppliedKey !== apiKey) {
+    if (typeof suppliedKey !== 'string' || !crypto.timingSafeEqual(
+      crypto.createHash('sha256').update(suppliedKey).digest(),
+      crypto.createHash('sha256').update(apiKey).digest(),
+    )) {
       return sendJson(response, 401, { error: 'Ungültiger API-Schlüssel.' }, { 'WWW-Authenticate': 'Bearer' });
     }
     const body = await readBody(request);
     if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(response, 400, { error: 'Ein JSON-Objekt ist erforderlich.' });
     if (typeof body.externalId !== 'string' || !body.externalId.trim() || body.externalId.trim().length > 160) {
       return sendJson(response, 400, { error: 'Eine eindeutige externalId mit höchstens 160 Zeichen ist erforderlich.' });
+    }
+    if (route === '/api/prearrivals/status') {
+      const externalId = body.externalId.trim();
+      if (!/^liora-[a-f0-9-]{36}$/i.test(externalId)) return sendJson(response, 400, { error: 'Ungültige Liora-Referenz.' });
+      const entry = store.prearrivals.find((item) => item.externalId === externalId);
+      if (!entry) return sendJson(response, 404, { error: 'Voranmeldung nicht gefunden.' });
+      return sendJson(response, 200, { ok: true, id: entry.id, status: entry.status });
+    }
+    if (body.report !== undefined && (typeof body.report !== 'string' || body.report.length > 50000)) {
+      return sendJson(response, 400, { error: 'Einsatzbericht darf höchstens 50.000 Zeichen enthalten.' });
     }
     if (body.estimatedAge !== undefined && body.estimatedAge !== null && body.estimatedAge !== '') {
       const age = Number(body.estimatedAge);
@@ -628,6 +641,7 @@ async function handleApi(request, response, url) {
         etco2: String(body.vitals?.etco2 || '').slice(0, 80),
       },
       note: String(body.note || '').slice(0, 3000),
+      ...(body.report ? { report: body.report } : {}),
       createdAt: new Date().toISOString(),
     };
     const { id: ignoredId, status: ignoredStatus, createdAt: ignoredCreatedAt, ...submittedData } = prearrival;
@@ -635,7 +649,7 @@ async function handleApi(request, response, url) {
     const existing = store.prearrivals.find((item) => item.externalId === externalId);
     if (existing) {
       if (existing.payloadHash !== payloadHash) return sendJson(response, 409, { error: 'Diese externalId wurde bereits mit anderen Daten übermittelt. Änderungen müssen im Portal bearbeitet werden.' });
-      return sendJson(response, 200, { ok: true, id: existing.id, patientId: existing.patientId, duplicate: true });
+      return sendJson(response, 200, { ok: true, id: existing.id, patientId: existing.patientId, status: existing.status, duplicate: true });
     }
     prearrival.payloadHash = payloadHash;
     const patient = {
@@ -665,7 +679,7 @@ async function handleApi(request, response, url) {
       'Neue Rettungsdienst-Voranmeldung',
       `Rettungsmittel: ${discordText(prearrival.unit)} · Zielbereich: ${discordText(prearrival.destination)} · Geplante Übergabe: ${discordText(prearrival.arrivalTime)}. Einsatz- und Patientendetails bleiben im geschützten Mitarbeiterportal.`,
     );
-    return sendJson(response, 201, { ok: true, id: prearrival.id, patientId: patient.id, duplicate: false, message: 'Voranmeldung und Patientenakte wurden erstellt.' });
+    return sendJson(response, 201, { ok: true, id: prearrival.id, patientId: patient.id, status: prearrival.status, duplicate: false, message: 'Voranmeldung und Patientenakte wurden erstellt.' });
   }
 
   if (route === '/api/applications' && method === 'POST') {
@@ -747,8 +761,11 @@ async function handleApi(request, response, url) {
     const prearrival = store.prearrivals.find((item) => item.id === prearrivalMatch[1]);
     if (!prearrival) return sendJson(response, 404, { error: 'Voranmeldung nicht gefunden.' });
     const body = await readBody(request);
-    if (!['Neu', 'In Bearbeitung', 'Übernommen', 'Archiviert'].includes(body.status)) {
+    if (!['Neu', 'In Bearbeitung', 'Übernommen', 'Abgelehnt', 'Archiviert'].includes(body.status)) {
       return sendJson(response, 400, { error: 'Ungültiger Status.' });
+    }
+    if (body.status === 'Abgelehnt' && store.patients.find((patient) => patient.id === prearrival.patientId && patient.status !== 'Voranmeldung')) {
+      return sendJson(response, 409, { error: 'Patient wurde bereits aufgenommen; Voranmeldung kann nicht abgelehnt werden.' });
     }
     prearrival.status = body.status;
     prearrival.updatedAt = new Date().toISOString();
@@ -914,15 +931,7 @@ async function handleApi(request, response, url) {
       triageCategory: ['SKI', 'SKII', 'SKIII', 'SKIV'].includes(body.triageCategory) ? body.triageCategory : '',
       vitals: {}, vitalsHistory: [],
       rescueProtocol: Object.fromEntries(['x', 'a', 'b', 'c', 'd', 'e'].map((section) => [section, String(body[`assessment${section.toUpperCase()}`] || '').slice(0, 2000)])),
-      rescueHandoff: body.rescueHandOff === 'true' ? {
-        enabled: true,
-        unit: String(body.rescueUnit || '').slice(0, 160),
-        team: String(body.rescueTeam || '').slice(0, 160),
-        arrival: String(body.rescueArrival || '').slice(0, 80),
-        incident: String(body.rescueIncident || '').slice(0, 2000),
-        interventions: String(body.rescueInterventions || '').slice(0, 3000),
-        note: String(body.rescueTransferNote || '').slice(0, 2000),
-      } : { enabled: false },
+      rescueHandoff: { enabled: false },
       rescueMedications: [], consults: [], surgeries: [], events,
       createdAt: new Date().toISOString(),
     };

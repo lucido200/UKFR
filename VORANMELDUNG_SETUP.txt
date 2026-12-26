@@ -1,0 +1,47 @@
+LIORA + UNIVERSITÄTSKLINIKUM FICHTENRIED
+Einrichtung der RP-Voranmeldung – getrennte Vercel-Accounts
+
+1. Klinik: Die Dateien dieses Updates im bestehenden Klinik-Projekt integrieren.
+   Die bestehende Neon-Datenbank und Einstellungen beibehalten; keine neue
+   Datenbank anlegen. Lokal die bestehende data/clinic.json behalten.
+2. Einen neuen zufälligen API-Schlüssel erzeugen, zum Beispiel lokal:
+   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+   Den Schlüssel vertraulich austauschen, nicht in Chat, Git oder HTML.
+3. Beide Projekte: In Vercel unter Settings > Environment Variables
+   RETTUNGSDIENST_API_KEY mit demselben Schlüssel setzen. Production auswählen,
+   bestehende Variablen nicht entfernen.
+4. Nur Liora: UKF_BASE_URL mit der HTTPS-Produktionsadresse der Klinikwebsite
+   setzen, nur die Domain ohne /api/prearrivals oder weiteren Pfad.
+5. Beide Projekte nach dem Speichern der Variablen neu deployen, Klinik zuerst.
+   Liora im bestehenden Projekt aktualisieren; private Blob-Verbindung und
+   Benutzerkonten bleiben dort erhalten.
+6. Mit ausschließlich erfundenen RP-Patientendaten testen:
+   - Liora: Bericht schreiben > Zusammenfassung > Speichern & Voranmeldung.
+     Der Einsatz wird dabei zuerst gespeichert und geschlossen. Alternativ
+     einen gespeicherten Bericht im Einsatzarchiv über Voranmeldung öffnen.
+   - Rettungsmittel, Zielbereich und geplante Übergabe eingeben, Patientendaten
+     prüfen und die Meldung senden.
+   - Klinik: Mitarbeiterportal > Patientenversorgung > Voranmeldungen.
+     Dort strukturierte Übergabedaten und den vollständigen Bericht prüfen.
+     Es wird eine Patientenakte ohne Bett erstellt; der Zielbereich reserviert
+     keinen Platz. Das Klinikteam kann den Meldestatus bearbeiten.
+   - Liora fragt den Klinikstatus aktiv ab (kein Echtzeit-Push): Neu = empfangen,
+     Übernommen = vom Klinikteam entsprechend markiert, Abgelehnt = abgelehnt,
+     In Bearbeitung/Archiviert = wie im Klinikportal. Beim Ablehnen wird die
+     Patientenakte nicht automatisch gelöscht.
+7. Bei Verbindungsfehlern über das Einsatzarchiv erneut senden. Dieselbe
+   Referenz und derselbe Inhalt werden verwendet; es entsteht keine zweite
+   Patientenakte. Erfolgreich übertragene Berichte können nicht erneut gesendet
+   oder automatisch geändert werden; Korrekturen mit dem Klinikteam abstimmen.
+   Bei HTTP 401/403 Schlüssel und Zugriff prüfen, bei nicht erreichbarer API
+   UKF_BASE_URL und Klinikdeployment prüfen.
+
+Nur Verfasser des Berichts und Administratoren dürfen senden. Angemeldete
+Archivleser können den Klinikstatus abfragen. Die Datenbanken bleiben getrennt;
+Löschen im Liora-Archiv löscht nicht die bereits übermittelte Kopie in der
+Klinik.
+
+Diese Integration dient ausschließlich fiktivem RP; keine echten Patientendaten
+übertragen. Die bereitgestellte ZIP enthält keine Datenbank, Zugangsdaten,
+.env.local oder Git-Verwaltungsdateien. Bestehende Datenbanken und
+Konfigurationsvariablen nicht ersetzen.
