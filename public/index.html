@@ -1,10 +1,15 @@
 <!doctype html>
-<html lang="de">
+<html lang="de-DE">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#1d493d">
     <title>Universitätsklinikum Fichtenried</title>
+    <script>
+      if (localStorage.getItem('ukf-theme') === 'dark') {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    </script>
     <link rel="stylesheet" href="/styles.css">
     <script src="/app.js" defer></script>
   </head>

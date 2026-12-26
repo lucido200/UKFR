@@ -40,6 +40,13 @@ const departmentRoles = {
     'Medizinische/-r Technolog/-in für Radiologie', 'Medizinische/-r Fachangestellte/-r',
   ],
 };
+const airRescueRoles = ['Leitung Luftrettung', 'TC-NVIS', 'TC-HEMS', 'Pilot', 'Flugnotarzt'];
+const medicalSpecializations = [
+  'Anästhesie', 'Intensivmedizin', 'Allgemeinchirurgie', 'Unfallchirurgie', 'Herzchirurgie',
+  'Neurochirurgie', 'Kardiologie', 'Innere Medizin', 'Neurologie', 'Radiologie',
+  'Palliativmedizin', 'Psychologie und Psychiatrie',
+];
+const specializationEligibleRoles = ['Chefarzt/-in', 'Stellv. Chefarzt/-in', 'Oberarzt/-in', 'Facharzt/-in'];
 
 let store;
 let floorPlan;
@@ -76,6 +83,7 @@ async function loadStore() {
     await persist();
   }
   let migrated = false;
+  if (!Array.isArray(store.prearrivals)) { store.prearrivals = []; migrated = true; }
   for (const patient of store.patients) {
     if (!Array.isArray(patient.vitalsHistory)) { patient.vitalsHistory = []; migrated = true; }
     if (!Array.isArray(patient.documents)) { patient.documents = []; migrated = true; }
@@ -85,6 +93,7 @@ async function loadStore() {
     for (const section of ['x', 'a', 'b', 'c', 'd', 'e']) {
       if (typeof patient.rescueProtocol[section] !== 'string') { patient.rescueProtocol[section] = ''; migrated = true; }
     }
+    if (!patient.rescueHandoff || typeof patient.rescueHandoff !== 'object') { patient.rescueHandoff = { enabled: false }; migrated = true; }
   }
   if (migrated) await persist();
 }
@@ -244,6 +253,36 @@ async function notifyDiscord(application) {
   }
 }
 
+async function notifyPrearrival(prearrival) {
+  const webhook = process.env.DISCORD_WEBHOOK_URL;
+  if (!webhook) return;
+  try {
+    const identity = prearrival.codename || [prearrival.firstName, prearrival.lastName].filter(Boolean).join(' ') || 'Unbekannter Patient';
+    const response = await fetch(webhook, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        embeds: [{
+          title: 'Neue Rettungsdienst-Voranmeldung',
+          color: 0xbd5949,
+          fields: [
+            { name: 'Patient', value: identity, inline: true },
+            { name: 'Rettungsmittel', value: prearrival.unit || 'Nicht angegeben', inline: true },
+            { name: 'Zielbereich', value: prearrival.destination || 'Nicht angegeben', inline: true },
+            { name: 'Übergabezeit', value: prearrival.arrivalTime || 'Nicht angegeben' },
+          ],
+          description: prearrival.incident || 'Keine Einsatzangaben.',
+          timestamp: prearrival.createdAt,
+        }],
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) console.error(`Discord-Webhook antwortete mit HTTP ${response.status}.`);
+  } catch (error) {
+    console.error(`Voranmeldung per Discord konnte nicht gesendet werden: ${error.message}`);
+  }
+}
+
 function requiredText(value, label, maxLength = 500) {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} ist erforderlich.`);
   return value.trim().slice(0, maxLength);
@@ -265,6 +304,14 @@ async function handleApi(request, response, url) {
   const method = request.method;
   const route = url.pathname;
   const user = currentUser(request);
+
+  if (route === '/api/prearrivals' && method === 'OPTIONS') {
+    return sendJson(response, 204, {}, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, Authorization',
+    });
+  }
 
   if (route === '/api/setup' && method === 'GET') {
     return sendJson(response, 200, { setupNeeded: store.users.length === 0 });
@@ -312,6 +359,68 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { user: user ? publicUser(user) : null });
   }
 
+  if (route === '/api/prearrivals' && method === 'POST') {
+    const apiKey = process.env.RETTUNGSDIENST_API_KEY;
+    if (apiKey) {
+      const suppliedKey = request.headers['x-api-key'] || request.headers.authorization?.replace(/^Bearer\s+/i, '');
+      if (suppliedKey !== apiKey) {
+        return sendJson(response, 401, { error: 'Ungültiger API-Schlüssel.' }, { 'WWW-Authenticate': 'Bearer' });
+      }
+    }
+    const body = await readBody(request);
+    const codename = String(body.codename || '').trim().slice(0, 80);
+    const firstName = String(body.firstName || '').trim().slice(0, 80);
+    const lastName = String(body.lastName || '').trim().slice(0, 80);
+    if (!codename && !firstName && !lastName) return sendJson(response, 400, { error: 'Patientenidentität oder Deckname ist erforderlich.' });
+    const prearrival = {
+      id: id(),
+      status: 'Neu',
+      unit: String(body.unit || '').trim().slice(0, 160),
+      sender: String(body.sender || '').trim().slice(0, 160),
+      contact: String(body.contact || '').trim().slice(0, 160),
+      arrivalTime: String(body.arrivalTime || '').trim().slice(0, 80),
+      destination: String(body.destination || '').trim().slice(0, 160),
+      firstName,
+      lastName,
+      codename,
+      dob: String(body.dob || '').slice(0, 20),
+      dobUnknown: body.dobUnknown === true,
+      estimatedAge: body.estimatedAge === null || body.estimatedAge === '' ? null : Math.max(0, Math.min(130, Number.parseInt(body.estimatedAge, 10) || 0)),
+      gender: String(body.gender || '').slice(0, 40),
+      allergies: String(body.allergies || '').slice(0, 1000),
+      diagnosis: String(body.diagnosis || '').slice(0, 1000),
+      incident: String(body.incident || '').slice(0, 3000),
+      interventions: String(body.interventions || '').slice(0, 3000),
+      medications: String(body.medications || '').slice(0, 3000),
+      assessment: {
+        x: String(body.assessment?.x || '').slice(0, 2000),
+        a: String(body.assessment?.a || '').slice(0, 2000),
+        b: String(body.assessment?.b || '').slice(0, 2000),
+        c: String(body.assessment?.c || '').slice(0, 2000),
+        d: String(body.assessment?.d || '').slice(0, 2000),
+        e: String(body.assessment?.e || '').slice(0, 2000),
+      },
+      vitals: {
+        bloodPressure: String(body.vitals?.bloodPressure || '').slice(0, 80),
+        pulse: String(body.vitals?.pulse || '').slice(0, 80),
+        temperature: String(body.vitals?.temperature || '').slice(0, 80),
+        oxygen: String(body.vitals?.oxygen || '').slice(0, 80),
+        respiratoryRate: String(body.vitals?.respiratoryRate || '').slice(0, 80),
+        bloodGlucose: String(body.vitals?.bloodGlucose || '').slice(0, 80),
+        etco2: String(body.vitals?.etco2 || '').slice(0, 80),
+      },
+      note: String(body.note || '').slice(0, 3000),
+      createdAt: new Date().toISOString(),
+    };
+    store.prearrivals.unshift(prearrival);
+    await persist();
+    await notifyPrearrival(prearrival);
+    return sendJson(response, 201, { ok: true, id: prearrival.id, message: 'Voranmeldung wurde übermittelt.' }, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, Authorization',
+    });
+  }
+
   if (route === '/api/applications' && method === 'POST') {
     const body = await readBody(request);
     if (!departments.includes(body.department)) return sendJson(response, 400, { error: 'Ungültiger gewünschter Bereich.' });
@@ -330,6 +439,26 @@ async function handleApi(request, response, url) {
   }
 
   if (!user) return sendJson(response, 401, { error: 'Bitte melde dich zuerst an.' });
+
+  if (route === '/api/prearrivals' && method === 'GET') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    return sendJson(response, 200, store.prearrivals);
+  }
+
+  const prearrivalMatch = route.match(/^\/api\/prearrivals\/([^/]+)$/);
+  if (prearrivalMatch && method === 'PATCH') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const prearrival = store.prearrivals.find((item) => item.id === prearrivalMatch[1]);
+    if (!prearrival) return sendJson(response, 404, { error: 'Voranmeldung nicht gefunden.' });
+    const body = await readBody(request);
+    if (!['Neu', 'In Bearbeitung', 'Übernommen', 'Archiviert'].includes(body.status)) {
+      return sendJson(response, 400, { error: 'Ungültiger Status.' });
+    }
+    prearrival.status = body.status;
+    prearrival.updatedAt = new Date().toISOString();
+    await persist();
+    return sendJson(response, 200, prearrival);
+  }
 
   if (route === '/api/floorplan' && method === 'GET') {
     if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
@@ -373,6 +502,16 @@ async function handleApi(request, response, url) {
   if (route === '/api/patients' && method === 'POST') {
     if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     const body = await readBody(request);
+    const firstName = String(body.firstName || '').trim();
+    const lastName = String(body.lastName || '').trim();
+    const codenameMap = { 'Männlich': 'John Doe', 'Weiblich': 'Jane Doe', 'Divers': 'Alex Doe', 'Keine Angabe': 'Unbekannter Patient' };
+    const codename = body.codenameUse === 'true'
+      ? (codenameMap[String(body.gender || '')] || 'Unbekannter Patient')
+      : String(body.codename || '').trim();
+    const dobUnknown = body.dobUnknown === 'true';
+    const estimatedAge = dobUnknown ? Math.max(0, Math.min(130, Number.parseInt(body.estimatedAge || '0', 10) || 0)) : null;
+    if (dobUnknown && !estimatedAge) return sendJson(response, 400, { error: 'Bitte ein ungefähres Alter in Jahren angeben.' });
+    if (!firstName && !lastName && !codename) return sendJson(response, 400, { error: 'Bitte einen Namen oder einen Decknamen angeben.' });
     const destinationCategory = destinationCategoryForRoom(body.roomId);
     const initialRoom = roomForId(body.roomId);
     if (!initialRoom || !initialRoom.room[7] || destinationCategory !== body.destinationCategory) return sendJson(response, 400, { error: 'Bitte einen freien Raum aus dem gewählten Zielbereich auswählen.' });
@@ -385,8 +524,8 @@ async function handleApi(request, response, url) {
     const events = [{ type: 'Aufnahme', text: admissionReason || `Aufgenommen durch ${user.displayName}`, at: new Date().toISOString() }];
     if (initialDiagnosis) events.unshift({ type: 'Verdachtsdiagnose aufgenommen', text: `${initialDiagnosis.name} · ${initialDiagnosis.justification}`, at: initialDiagnosis.at });
     const patient = {
-      id: id(), firstName: requiredText(body.firstName, 'Vorname', 80), lastName: requiredText(body.lastName, 'Nachname', 80),
-      dob: String(body.dob || ''), gender: String(body.gender || ''), insurance: String(body.insurance || ''),
+      id: id(), firstName: firstName.slice(0, 80), lastName: lastName.slice(0, 80), codename: codename.slice(0, 80),
+      dob: dobUnknown ? '' : String(body.dob || ''), dobUnknown, estimatedAge, gender: String(body.gender || ''), insurance: String(body.insurance || ''),
       bloodType: String(body.bloodType || ''), allergies: String(body.allergies || ''),
       admissionReason,
       emergencyName: String(body.emergencyName || ''), emergencyPhone: String(body.emergencyPhone || ''),
@@ -396,6 +535,15 @@ async function handleApi(request, response, url) {
       roomId: String(body.roomId), destinationCategory, status: 'Stationär', diagnoses: initialDiagnosis ? [initialDiagnosis] : [],
       vitals: {}, vitalsHistory: [],
       rescueProtocol: Object.fromEntries(['x', 'a', 'b', 'c', 'd', 'e'].map((section) => [section, String(body[`assessment${section.toUpperCase()}`] || '').slice(0, 2000)])),
+      rescueHandoff: body.rescueHandOff === 'true' ? {
+        enabled: true,
+        unit: String(body.rescueUnit || '').slice(0, 160),
+        team: String(body.rescueTeam || '').slice(0, 160),
+        arrival: String(body.rescueArrival || '').slice(0, 80),
+        incident: String(body.rescueIncident || '').slice(0, 2000),
+        interventions: String(body.rescueInterventions || '').slice(0, 3000),
+        note: String(body.rescueTransferNote || '').slice(0, 2000),
+      } : { enabled: false },
       rescueMedications: [], consults: [], surgeries: [], events,
       createdAt: new Date().toISOString(),
     };
@@ -567,8 +715,18 @@ async function handleApi(request, response, url) {
     if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
     const body = await readBody(request);
     if (!patientMatch[2]) {
-      for (const field of ['firstName', 'lastName', 'dob', 'gender', 'insurance', 'bloodType', 'allergies', 'admissionReason', 'emergencyName', 'emergencyPhone', 'emergencyRelation']) {
+      for (const field of ['firstName', 'lastName', 'codename', 'dob', 'gender', 'insurance', 'bloodType', 'allergies', 'admissionReason', 'emergencyName', 'emergencyPhone', 'emergencyRelation']) {
         if (typeof body[field] === 'string') patient[field] = body[field].slice(0, 1000);
+      }
+      if (typeof body.dobUnknown === 'boolean') {
+        patient.dobUnknown = body.dobUnknown;
+        if (body.dobUnknown) patient.dob = '';
+      }
+      if (body.estimatedAge !== undefined) {
+        patient.estimatedAge = body.estimatedAge === null ? null : Math.max(0, Math.min(130, Number.parseInt(body.estimatedAge, 10) || 0));
+      }
+      if (!String(patient.firstName || '').trim() && !String(patient.lastName || '').trim() && !String(patient.codename || '').trim()) {
+        return sendJson(response, 400, { error: 'Bitte einen Namen oder einen Decknamen angeben.' });
       }
       if (body.vitals && typeof body.vitals === 'object') {
         recordVitals(patient, body.vitals, user.displayName);
@@ -578,6 +736,17 @@ async function handleApi(request, response, url) {
         for (const section of ['x', 'a', 'b', 'c', 'd', 'e']) {
           if (typeof body.rescueProtocol[section] === 'string') patient.rescueProtocol[section] = body.rescueProtocol[section].slice(0, 2000);
         }
+      }
+      if (body.rescueHandoff && typeof body.rescueHandoff === 'object') {
+        patient.rescueHandoff = {
+          enabled: Boolean(body.rescueHandoff.enabled),
+          unit: String(body.rescueHandoff.unit || '').slice(0, 160),
+          team: String(body.rescueHandoff.team || '').slice(0, 160),
+          arrival: String(body.rescueHandoff.arrival || '').slice(0, 80),
+          incident: String(body.rescueHandoff.incident || '').slice(0, 2000),
+          interventions: String(body.rescueHandoff.interventions || '').slice(0, 3000),
+          note: String(body.rescueHandoff.note || '').slice(0, 2000),
+        };
       }
       patient.events.unshift({ type: 'Akte aktualisiert', text: `Stammdaten aktualisiert durch ${user.displayName}`, at: new Date().toISOString() });
     } else {
@@ -651,9 +820,16 @@ async function handleApi(request, response, url) {
     const body = await readBody(request);
     if (!departments.includes(body.department)) return sendJson(response, 400, { error: 'Ungültige Abteilung.' });
     if (!departmentRoles[body.department]?.includes(body.role)) return sendJson(response, 400, { error: 'Die Position passt nicht zur Abteilung.' });
+    if (body.specialization && (!specializationEligibleRoles.includes(body.role) || body.department !== 'Ärztlicher Dienst')) {
+      return sendJson(response, 400, { error: 'Eine Fachrichtung ist ab Facharzt im Ärztlichen Dienst möglich.' });
+    }
+    if (body.specialization && !medicalSpecializations.includes(body.specialization)) return sendJson(response, 400, { error: 'Ungültige Fachrichtung.' });
+    if (body.airRescueRole && !airRescueRoles.includes(body.airRescueRole)) return sendJson(response, 400, { error: 'Ungültige Zusatzrolle Luftrettung.' });
     const person = {
       id: id(), name: requiredText(body.name, 'Name', 120), role: requiredText(body.role, 'Position', 100),
       department: requiredText(body.department, 'Abteilung', 100), discord: String(body.discord || ''), status: 'Aktiv',
+      specialization: body.department === 'Ärztlicher Dienst' ? String(body.specialization || '') : '',
+      airRescueRole: String(body.airRescueRole || ''),
       actions: [{ type: 'Einstellung', text: 'In die Personalliste aufgenommen.', at: new Date().toISOString(), by: user.displayName }],
     };
     store.staff.unshift(person);
@@ -676,6 +852,17 @@ async function handleApi(request, response, url) {
       if (body.department) person.department = String(body.department).slice(0, 100);
       if (!departments.includes(person.department)) return sendJson(response, 400, { error: 'Ungültige Abteilung.' });
       if (!departmentRoles[person.department]?.includes(person.role)) return sendJson(response, 400, { error: 'Die Position passt nicht zur Abteilung.' });
+      if (body.specialization !== undefined) {
+        if (body.specialization && (!specializationEligibleRoles.includes(person.role) || person.department !== 'Ärztlicher Dienst')) {
+          return sendJson(response, 400, { error: 'Eine Fachrichtung ist ab Facharzt im Ärztlichen Dienst möglich.' });
+        }
+        if (body.specialization && !medicalSpecializations.includes(body.specialization)) return sendJson(response, 400, { error: 'Ungültige Fachrichtung.' });
+        person.specialization = person.department === 'Ärztlicher Dienst' ? String(body.specialization || '') : '';
+      }
+      if (body.airRescueRole !== undefined) {
+        if (body.airRescueRole && !airRescueRoles.includes(body.airRescueRole)) return sendJson(response, 400, { error: 'Ungültige Zusatzrolle Luftrettung.' });
+        person.airRescueRole = String(body.airRescueRole || '');
+      }
     }
     if (body.type === 'Entlassung') person.status = 'Ausgeschieden';
     person.actions.unshift({ type: body.type, text: requiredText(body.note, 'Begründung / Vermerk', 2000), at: new Date().toISOString(), by: user.displayName });

@@ -114,8 +114,12 @@
         "e": ""
       },
       "dischargedAt": "2026-12-25T23:24:03.497Z",
-      "dischargeNote": ""
+      "dischargeNote": "",
+      "rescueHandoff": {
+        "enabled": false
+      }
     }
   ],
-  "staff": []
+  "staff": [],
+  "prearrivals": []
 }
