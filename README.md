@@ -24,6 +24,8 @@ Lege das Bot-Token als serverseitige Umgebungsvariable `DISCORD_BOT_TOKEN` fest.
 
 Benachrichtigt werden Bewerbungseingänge, Anträge, Beförderungen, Ernennungen, Personalversetzungen, Patientenaufnahmen, Rettungsdienst-Voranmeldungen, Patientenverlegungen, Konsilanfragen, Entlassungen, OP-Planungen, Operationsberichte und Verlegungen auf die Intensivstation. Enthält ein Operationsbericht Anästhesieangaben, wird außerdem der Anästhesie-Channel benachrichtigt. „Ernennung“ ist eine eigene Personalmaßnahme in der Personalakte.
 
+Die Website sendet Benachrichtigungen per Discord-REST-API mit dem Bot-Token. Dafür muss kein dauerhaft laufender Gateway-Bot auf Vercel betrieben werden; der Bot kann in Discord deshalb als offline erscheinen und trotzdem Nachrichten versenden.
+
 Discord-Nachrichten zu Patientenereignissen enthalten keine Patientennamen, Fallkennungen, Diagnosen, Gründe, Zimmer oder medizinischen Einzelheiten. Sie enthalten nicht-identifizierende Prozessinformationen wie Zielbereiche, Verlegungsrichtung, Status und Übergabezeit und verweisen für weitere Details auf die geschützte Patientenakte. Bewerbungs- und Antragsnachrichten enthalten Bereich bzw. Antragsart und eine kurze Vorgangsreferenz, nicht Namen, Kontaktdaten oder Freitext.
 
 `DISCORD_WEBHOOK_URL` wird vorübergehend als Einzel-Webhook-Fallback für Bewerbungen, Anträge und Rettungsdienst-Voranmeldungen unterstützt. Für die Weiterleitung an die einzelnen Channels ist `DISCORD_BOT_TOKEN` erforderlich.
@@ -34,6 +36,21 @@ PowerShell-Beispiel für eine lokale Sitzung:
 $env:DISCORD_BOT_TOKEN = 'dein-bot-token'
 npm start
 ```
+
+## Vercel-Deployment mit Neon
+
+Die Vercel-Version verwendet Neon für dauerhafte Daten. In den Projekteinstellungen von Vercel unter **Settings → Environment Variables** mindestens `DATABASE_URL` (Neon-Verbindungszeichenfolge) und `DISCORD_BOT_TOKEN` setzen; optional kommen `RETTUNGSDIENST_API_KEY` und `DISCORD_WEBHOOK_URL` hinzu. Variablen für Production, Preview und Development passend setzen und danach neu deployen. Das Discord-Bot-Token bleibt ausschließlich serverseitig.
+
+Vercel stellt die Website-Dateien aus `public/` bereit und leitet `/api/*` an `api/index.js` weiter. `vercel.json` enthält das Rewrite; API-Aufrufe benötigen die `DATABASE_URL`. Ohne sie antwortet die Vercel-API mit einem Konfigurationsfehler, statt Daten im kurzlebigen Function-Dateisystem abzulegen. Lokal ohne `DATABASE_URL` bleibt `npm start` beim bisherigen JSON-Speicher.
+
+Der Portal-Datensatz kann einmalig und ausdrücklich von einem lokalen Rechner importiert werden. Vorher `DATABASE_URL` in PowerShell setzen, zum Projektordner wechseln und den Import nur dann ausführen, wenn die Ziel-Datenbank leer ist:
+
+```powershell
+$env:DATABASE_URL = 'deine-neon-verbindungszeichenfolge'
+npm run db:import -- --confirm
+```
+
+Der Import bricht ab, wenn in Neon bereits Portal-Daten liegen, und setzt Browser-Sitzungen zurück; Mitarbeitende müssen sich nach dem Umzug erneut anmelden. Das Skript wird nicht automatisch beim Deployment ausgeführt. Bewahre die Datenbank-Verbindungszeichenfolge geheim auf und führe vor dem Import ein Backup durch. Das Portal speichert den Zustand als einzelnes JSONB-Dokument; es ist als kleiner Rollenspiel-MVP gedacht, nicht als Datenbank für echte Patientendaten oder einen regulierten Produktivbetrieb.
 
 ## Rettungsdienst-Voranmeldung anbinden
 
@@ -85,7 +102,7 @@ Beispiel für den JSON-Body:
 }
 ```
 
-Eingehende Meldungen werden in `data/clinic.json` gespeichert, erscheinen unter
+Eingehende Meldungen werden lokal in `data/clinic.json` bzw. auf Vercel in Neon gespeichert, erscheinen unter
 **Voranmeldungen** im Klinikportal und können zusätzlich im dafür vorgesehenen
 Discord-Channel angekündigt werden.
 
@@ -103,7 +120,7 @@ Discord-Channel angekündigt werden.
 - **Aufnahme und Diagnosen:** Aufnahmen sind in Stammdaten, Aufnahmegrund, Aufnahmeziel, medizinische Angaben, Kontakte und Vitalwerte gegliedert. Gesicherte Diagnosen und Verdachtsdiagnosen werden mit Begründung in der Patientenakte protokolliert.
 - **Gebäudeplan:** Separate Übersicht aller 91 nummerierten Räume plus WCs, Treppenräume, Aufzüge und Flurverbindungen auf EG, OG 1 und OG 2; Aufnahme und Verlegung erfolgen nicht über die Karte.
 
-Die Daten werden in `data/clinic.json` gespeichert; Vitalmessungen und Dokumente werden direkt der Patientenakte zugeordnet. Passwörter liegen nur als scrypt-Hashes vor. Sitzungen sind HttpOnly-Cookies und laufen nach zwölf Stunden ab.
+Lokal werden die Daten in `data/clinic.json`, auf Vercel in Neon gespeichert; Vitalmessungen und Dokumente werden direkt der Patientenakte zugeordnet. Passwörter liegen nur als scrypt-Hashes vor. Sitzungen sind HttpOnly-Cookies und laufen nach zwölf Stunden ab.
 
 ## Betriebshinweis
 

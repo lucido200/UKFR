@@ -2,6 +2,8 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { Pool } = require('@neondatabase/serverless');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -11,7 +13,7 @@ const FLOORPLAN_FILE = path.join(PUBLIC_DIR, 'floorplans.json');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '127.0.0.1';
 const SESSION_MAX_AGE = 12 * 60 * 60 * 1000;
-const sessions = new Map();
+const requestContext = new AsyncLocalStorage();
 const departments = [
   'Klinikleitung',
   'Ärztlicher Dienst',
@@ -68,6 +70,8 @@ const legacyWebhookChannels = new Set(['applications', 'requests', 'prearrivals'
 
 let store;
 let floorPlan;
+let databasePool;
+let initializationPromise;
 
 function id() {
   return crypto.randomUUID();
@@ -84,7 +88,54 @@ function verifyPassword(password, salt, expected) {
   return actual.length === target.length && crypto.timingSafeEqual(actual, target);
 }
 
+function emptyStore() {
+  return { users: [], applications: [], patients: [], staff: [], prearrivals: [], sessions: [], consultDetails: {} };
+}
+
+async function ensureDatabase() {
+  if (!process.env.DATABASE_URL) return false;
+  if (!databasePool) databasePool = new Pool({ connectionString: process.env.DATABASE_URL });
+  await databasePool.query(`
+    CREATE TABLE IF NOT EXISTS portal_state (
+      id SMALLINT PRIMARY KEY CHECK (id = 1),
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await databasePool.query(
+    'INSERT INTO portal_state (id, data) VALUES (1, $1::jsonb) ON CONFLICT (id) DO NOTHING',
+    [JSON.stringify(emptyStore())],
+  );
+  return true;
+}
+
 async function persist() {
+  const context = requestContext.getStore();
+  if (context?.client) {
+    await context.client.query(
+      'UPDATE portal_state SET data = $1::jsonb, updated_at = NOW() WHERE id = 1',
+      [JSON.stringify(store)],
+    );
+    return;
+  }
+  if (databasePool) {
+    const client = await databasePool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT id FROM portal_state WHERE id = 1 FOR UPDATE');
+      await client.query(
+        'UPDATE portal_state SET data = $1::jsonb, updated_at = NOW() WHERE id = 1',
+        [JSON.stringify(store)],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    return;
+  }
   const temporaryFile = `${DATA_FILE}.${process.pid}.tmp`;
   await fs.mkdir(DATA_DIR, { recursive: true });
   await fs.writeFile(temporaryFile, JSON.stringify(store, null, 2), { mode: 0o600 });
@@ -93,12 +144,17 @@ async function persist() {
 
 async function loadStore() {
   floorPlan = JSON.parse(await fs.readFile(FLOORPLAN_FILE, 'utf8'));
-  try {
-    store = JSON.parse(await fs.readFile(DATA_FILE, 'utf8'));
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    store = { users: [], applications: [], patients: [], staff: [] };
-    await persist();
+  if (await ensureDatabase()) {
+    const result = await databasePool.query('SELECT data FROM portal_state WHERE id = 1');
+    store = result.rows[0]?.data || emptyStore();
+  } else {
+    try {
+      store = JSON.parse(await fs.readFile(DATA_FILE, 'utf8'));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      store = emptyStore();
+      await persist();
+    }
   }
   let migrated = false;
   if (!Array.isArray(store.prearrivals)) { store.prearrivals = []; migrated = true; }
@@ -111,9 +167,6 @@ async function loadStore() {
   if (activeSessions.length !== store.sessions.length) {
     store.sessions = activeSessions;
     migrated = true;
-  }
-  for (const session of activeSessions) {
-    sessions.set(session.token, { userId: session.userId, expiresAt: session.expiresAt });
   }
   for (const person of store.staff || []) {
     if (typeof person.userId !== 'string') { person.userId = ''; migrated = true; }
@@ -131,6 +184,44 @@ async function loadStore() {
     if (!patient.rescueHandoff || typeof patient.rescueHandoff !== 'object') { patient.rescueHandoff = { enabled: false }; migrated = true; }
   }
   if (migrated) await persist();
+}
+
+async function runWithDatabaseState(callback, response = null) {
+  const client = await databasePool.connect();
+  const context = { client, pendingResponse: null };
+  try {
+    await client.query('BEGIN');
+    const result = await client.query('SELECT data FROM portal_state WHERE id = 1 FOR UPDATE');
+    if (!result.rows[0]) {
+      const error = new Error('Der Portal-Datensatz in der Datenbank fehlt.');
+      error.statusCode = 500;
+      throw error;
+    }
+    store = result.rows[0].data;
+    await requestContext.run(context, async () => {
+      await pruneExpiredSessions();
+      await archiveExpiredDocuments();
+      await callback();
+    });
+    await client.query('COMMIT');
+    if (response && context.pendingResponse) {
+      response.writeHead(context.pendingResponse.status, context.pendingResponse.headers);
+      response.end(context.pendingResponse.payload);
+    }
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function pruneExpiredSessions() {
+  const activeSessions = (store.sessions || []).filter((session) => session.expiresAt > Date.now());
+  if (activeSessions.length !== (store.sessions || []).length) {
+    store.sessions = activeSessions;
+    await persist();
+  }
 }
 
 function addCalendarMonths(value, months) {
@@ -171,13 +262,20 @@ async function archiveExpiredDocuments() {
 }
 
 function sendJson(response, status, value, headers = {}) {
-  response.writeHead(status, {
+  const responseHeaders = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     ...headers,
-  });
-  response.end(JSON.stringify(value));
+  };
+  const payload = JSON.stringify(value);
+  const context = requestContext.getStore();
+  if (context) {
+    context.pendingResponse = { status, headers: responseHeaders, payload };
+    return;
+  }
+  response.writeHead(status, responseHeaders);
+  response.end(payload);
 }
 
 function readBody(request) {
@@ -256,20 +354,8 @@ function currentUser(request) {
     return separator < 0 ? ['', ''] : [part.slice(0, separator).trim(), part.slice(separator + 1).trim()];
   }));
   const token = cookies.ukf_session;
-  if (token && !sessions.has(token)) {
-    const persistedSession = store.sessions?.find((item) => item.token === token);
-    if (persistedSession && persistedSession.expiresAt > Date.now()) {
-      sessions.set(token, { userId: persistedSession.userId, expiresAt: persistedSession.expiresAt });
-    }
-  }
-  const session = token && sessions.get(token);
-  if (!session || session.expiresAt < Date.now()) {
-    if (token) {
-      sessions.delete(token);
-      if (store.sessions) store.sessions = store.sessions.filter((item) => item.token !== token);
-    }
-    return null;
-  }
+  const session = token && store.sessions?.find((item) => item.token === token);
+  if (!session || session.expiresAt <= Date.now()) return null;
   return store.users.find((user) => user.id === session.userId) || null;
 }
 
@@ -450,7 +536,6 @@ async function handleApi(request, response, url) {
     store.sessions ||= [];
     store.sessions.push({ token, userId: admin.id, expiresAt });
     await persist();
-    sessions.set(token, { userId: admin.id, expiresAt });
     return sendJson(response, 201, { user: publicUser(admin) }, { 'Set-Cookie': cookie(token, SESSION_MAX_AGE / 1000) });
   }
 
@@ -466,14 +551,12 @@ async function handleApi(request, response, url) {
     store.sessions ||= [];
     store.sessions.push({ token, userId: account.id, expiresAt });
     await persist();
-    sessions.set(token, { userId: account.id, expiresAt });
     return sendJson(response, 200, { user: publicUser(account) }, { 'Set-Cookie': cookie(token, SESSION_MAX_AGE / 1000) });
   }
 
   if (route === '/api/logout' && method === 'POST') {
     const token = (request.headers.cookie || '').match(/(?:^|;\s*)ukf_session=([^;]+)/)?.[1];
     if (token) {
-      sessions.delete(token);
       store.sessions = (store.sessions || []).filter((session) => session.token !== token);
       await persist();
     }
@@ -1265,10 +1348,34 @@ async function handleApi(request, response, url) {
 
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' };
 
+async function initialize() {
+  if (!initializationPromise) {
+    initializationPromise = (async () => {
+      await loadStore();
+      if (databasePool) {
+        await runWithDatabaseState(() => archiveExpiredDocuments());
+      } else {
+        await archiveExpiredDocuments();
+      }
+    })();
+  }
+  return initializationPromise;
+}
+
 async function handleRequest(request, response) {
-  const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
   try {
-    if (url.pathname.startsWith('/api/')) return await handleApi(request, response, url);
+    await initialize();
+  } catch (error) {
+    console.error('Portal-Daten konnten nicht initialisiert werden:', error);
+    return sendJson(response, 500, { error: 'Portal-Daten konnten nicht geladen werden.' });
+  }
+  try {
+    const url = new URL(request.url, `http://${request.headers.host || 'localhost'}`);
+    if (url.pathname.startsWith('/api/')) {
+      if (databasePool) return await runWithDatabaseState(() => handleApi(request, response, url), response);
+      await pruneExpiredSessions();
+      return await handleApi(request, response, url);
+    }
     const requestedPath = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
     if (requestedPath === '/floorplans.json') return sendJson(response, 404, { error: 'Seite nicht gefunden.' });
     const filePath = path.resolve(PUBLIC_DIR, `.${requestedPath}`);
@@ -1277,25 +1384,34 @@ async function handleRequest(request, response) {
     response.writeHead(200, { 'Content-Type': mimeTypes[path.extname(filePath)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
     return response.end(contents);
   } catch (error) {
-    if (error.code === 'ENOENT') return sendJson(response, 404, { error: 'Seite nicht gefunden.' });
     console.error(error);
-    return sendJson(response, 400, { error: error.message || 'Die Anfrage konnte nicht verarbeitet werden.' });
+    const status = error.code === 'ENOENT' ? 404 : error.statusCode || (error.code ? 500 : 400);
+    const message = status >= 500 ? 'Die Anfrage konnte nicht verarbeitet werden.' : error.message || 'Die Anfrage konnte nicht verarbeitet werden.';
+    return sendJson(response, status, { error: status === 404 ? 'Seite nicht gefunden.' : message });
   }
 }
 
-loadStore().then(async () => {
-  await archiveExpiredDocuments();
-  const server = http.createServer(handleRequest);
-  server.listen(PORT, HOST, () => {
-    console.log(`UKF Fichtenried läuft auf http://${HOST}:${PORT}`);
-    if (!process.env.DISCORD_BOT_TOKEN) {
-      console.log('DISCORD_BOT_TOKEN ist nicht gesetzt; Discord-Benachrichtigungen an die konfigurierten Channels sind deaktiviert.');
-      if (process.env.DISCORD_WEBHOOK_URL) console.log('DISCORD_WEBHOOK_URL bleibt nur als Einzel-Webhook-Fallback für Bewerbungen, Anträge und Voranmeldungen aktiv.');
-    } else console.log('Discord-Bot-Token ist gesetzt; Channel-Benachrichtigungen sind aktiviert.');
+module.exports = { handleRequest, initialize };
+
+if (require.main === module) {
+  initialize().then(() => {
+    const server = http.createServer(handleRequest);
+    server.listen(PORT, HOST, () => {
+      console.log(`UKF Fichtenried läuft auf http://${HOST}:${PORT}`);
+      if (!process.env.DISCORD_BOT_TOKEN) {
+        console.log('DISCORD_BOT_TOKEN ist nicht gesetzt; Discord-Benachrichtigungen an die konfigurierten Channels sind deaktiviert.');
+        if (process.env.DISCORD_WEBHOOK_URL) console.log('DISCORD_WEBHOOK_URL bleibt nur als Einzel-Webhook-Fallback für Bewerbungen, Anträge und Voranmeldungen aktiv.');
+      } else console.log('Discord-Bot-Token ist gesetzt; Channel-Benachrichtigungen sind aktiviert.');
+    });
+    const archiveTimer = setInterval(() => {
+      const task = databasePool
+        ? runWithDatabaseState(() => archiveExpiredDocuments())
+        : archiveExpiredDocuments();
+      task.catch((error) => console.error('Dokumentenarchivierung fehlgeschlagen:', error));
+    }, 60_000);
+    archiveTimer.unref();
+  }).catch((error) => {
+    console.error('Datenbank konnte nicht geladen werden:', error);
+    process.exitCode = 1;
   });
-  const archiveTimer = setInterval(() => archiveExpiredDocuments().catch((error) => console.error('Dokumentenarchivierung fehlgeschlagen:', error)), 60_000);
-  archiveTimer.unref();
-}).catch((error) => {
-  console.error('Datenbank konnte nicht geladen werden:', error);
-  process.exitCode = 1;
-});
+}

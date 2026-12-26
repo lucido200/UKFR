@@ -4,9 +4,13 @@
   "private": true,
   "description": "Bewerbungs- und Klinikverwaltung für das Universitätsklinikum Fichtenried",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "db:import": "node scripts/import-clinic-data.js"
   },
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2"
   }
 }
