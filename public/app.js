@@ -28,6 +28,7 @@ const state = {
   doctors: null,
   activePatient: null,
   query: '',
+  submissionQueries: { applications: '', requests: '' },
   statusFilter: 'Alle',
   consultStatusFilter: 'Angefragt',
   patientDetailTab: 'akte',
@@ -735,18 +736,33 @@ function surgeriesView() {
   return `${pageHeading('Operationsbereich', 'OP-Plan', 'Geplante Eingriffe und Dokumentation aus allen Patientenakten.')}${content}`;
 }
 
+function submissionReference(item) {
+  return item.id.slice(0, 8);
+}
+
+function filterSubmissions(items, query) {
+  const search = query.trim().toLowerCase();
+  return items.filter((item) => item.id.toLowerCase().includes(search));
+}
+
+function submissionSearch(view) {
+  return `<div class="search-row"><input class="search-input" type="search" data-submission-query="${view}" aria-label="Nach Vorgangs-ID suchen" placeholder="Nach Vorgangs-ID suchen" value="${escapeHtml(state.submissionQueries[view])}"></div>`;
+}
+
 function applicationsView() {
   const statuses = ['Eingegangen', 'In Prüfung', 'Gespräch geplant', 'Angenommen', 'Abgelehnt'];
-  const rows = state.applications.length ? `<div class="table-wrap"><table><thead><tr><th>Eingang</th><th>Person</th><th>Bereich</th><th>Kontakt</th><th>Status</th><th>Aktion</th></tr></thead><tbody>${state.applications.map((item) => `<tr><td>${formatDate(item.createdAt)}</td><td><strong>${escapeHtml(item.firstName)} ${escapeHtml(item.lastName)}</strong></td><td>${escapeHtml(item.department)}</td><td>${escapeHtml(item.discord || 'Kein Discord angegeben')}<span class="subline">${(item.messages || []).length} Nachrichten</span></td><td><select class="filter-select application-status" data-application-status="${item.id}">${statuses.map((status) => `<option ${item.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></td><td><button class="table-action" type="button" data-application-detail="${item.id}">Öffnen →</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="panel"><div class="empty-state"><strong>Noch keine Bewerbungen</strong>Bewerbungen erscheinen hier, sobald sie eingereicht wurden.</div></div>';
-  return `${pageHeading('Personalverwaltung', 'Bewerbungen', 'Bewerbungen prüfen, Gespräche vereinbaren und direkt im Portal antworten.')}<div class="notice-strip" style="margin-bottom:14px">Bewerber:innen benötigen keine E-Mail-Adresse. Antworten und Gesprächstermine erscheinen in ihrem geschützten Nachrichtenbereich.</div>${rows}`;
+  const visible = filterSubmissions(state.applications, state.submissionQueries.applications);
+  const rows = visible.length ? `<div class="table-wrap"><table><thead><tr><th>Vorgangs-ID</th><th>Eingang</th><th>Person</th><th>Bereich</th><th>Kontakt</th><th>Status</th><th>Aktion</th></tr></thead><tbody>${visible.map((item) => `<tr><td>${escapeHtml(submissionReference(item))}</td><td>${formatDate(item.createdAt)}</td><td><strong>${escapeHtml(item.firstName)} ${escapeHtml(item.lastName)}</strong></td><td>${escapeHtml(item.department)}</td><td>${escapeHtml(item.discord || 'Kein Discord angegeben')}<span class="subline">${(item.messages || []).length} Nachrichten</span></td><td><select class="filter-select application-status" data-application-status="${item.id}">${statuses.map((status) => `<option ${item.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></td><td><button class="table-action" type="button" data-application-detail="${item.id}">Öffnen →</button></td></tr>`).join('')}</tbody></table></div>` : `<div class="panel"><div class="empty-state"><strong>${state.applications.length ? 'Keine passenden Bewerbungen' : 'Noch keine Bewerbungen'}</strong>${state.applications.length ? 'Für diese Vorgangs-ID wurde keine Bewerbung gefunden.' : 'Bewerbungen erscheinen hier, sobald sie eingereicht wurden.'}</div></div>`;
+  return `${pageHeading('Personalverwaltung', 'Bewerbungen', 'Bewerbungen prüfen, Gespräche vereinbaren und direkt im Portal antworten.')}<div class="notice-strip" style="margin-bottom:14px">Bewerber:innen benötigen keine E-Mail-Adresse. Antworten und Gesprächstermine erscheinen in ihrem geschützten Nachrichtenbereich.</div>${submissionSearch('applications')}${rows}`;
 }
 
 function requestsView() {
   const statuses = ['Eingegangen', 'In Prüfung', 'Gespräch geplant', 'Angenommen', 'Abgelehnt'];
-  const rows = state.requests.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Eingang</th><th>Person</th><th>Antragsart</th><th>Kontakt</th><th>Status</th><th>Aktion</th></tr></thead><tbody>${state.requests.map((item) => `<tr><td>${formatDate(item.createdAt)}</td><td><strong>${escapeHtml(item.firstName)} ${escapeHtml(item.lastName)}</strong></td><td>${escapeHtml(item.requestType || 'Antrag')}</td><td>${escapeHtml(item.discord || 'Kein Discord angegeben')}<span class="subline">${(item.messages || []).length} Nachrichten</span></td><td><select class="filter-select application-status" data-application-status="${item.id}">${statuses.map((status) => `<option ${item.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></td><td><button class="table-action" type="button" data-application-detail="${item.id}">Öffnen →</button></td></tr>`).join('')}</tbody></table></div>`
-    : '<div class="panel"><div class="empty-state"><strong>Noch keine Anträge</strong>Neue Anträge erscheinen hier und können im geschützten Nachrichtenbereich bearbeitet werden.</div></div>';
-  return `${pageHeading('Fachdienst Psychologie und Psychiatrie', 'Anträge', 'Anträge prüfen, Rückfragen stellen und den Bearbeitungsstand direkt im Portal aktualisieren.')}<div class="notice-strip" style="margin-bottom:14px">Nur Mitarbeitende mit der Fachrichtung Psychologie und Psychiatrie sehen diese Eingänge.</div>${rows}`;
+  const visible = filterSubmissions(state.requests, state.submissionQueries.requests);
+  const rows = visible.length
+    ? `<div class="table-wrap"><table><thead><tr><th>Vorgangs-ID</th><th>Eingang</th><th>Person</th><th>Antragsart</th><th>Kontakt</th><th>Status</th><th>Aktion</th></tr></thead><tbody>${visible.map((item) => `<tr><td>${escapeHtml(submissionReference(item))}</td><td>${formatDate(item.createdAt)}</td><td><strong>${escapeHtml(item.firstName)} ${escapeHtml(item.lastName)}</strong></td><td>${escapeHtml(item.requestType || 'Antrag')}</td><td>${escapeHtml(item.discord || 'Kein Discord angegeben')}<span class="subline">${(item.messages || []).length} Nachrichten</span></td><td><select class="filter-select application-status" data-application-status="${item.id}">${statuses.map((status) => `<option ${item.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></td><td><button class="table-action" type="button" data-application-detail="${item.id}">Öffnen →</button></td></tr>`).join('')}</tbody></table></div>`
+    : `<div class="panel"><div class="empty-state"><strong>${state.requests.length ? 'Keine passenden Anträge' : 'Noch keine Anträge'}</strong>${state.requests.length ? 'Für diese Vorgangs-ID wurde kein Antrag gefunden.' : 'Neue Anträge erscheinen hier und können im geschützten Nachrichtenbereich bearbeitet werden.'}</div></div>`;
+  return `${pageHeading('Fachdienst Psychologie und Psychiatrie', 'Anträge', 'Anträge prüfen, Rückfragen stellen und den Bearbeitungsstand direkt im Portal aktualisieren.')}<div class="notice-strip" style="margin-bottom:14px">Nur Mitarbeitende mit der Fachrichtung Psychologie und Psychiatrie sehen diese Eingänge.</div>${submissionSearch('requests')}${rows}`;
 }
 
 function consultsView() {
@@ -1203,7 +1219,8 @@ function applicationDetail(item) {
   const form = `<form id="application-note-form" class="form-grid" data-application-id="${item.id}" data-submission-type="${isRequest ? 'Antrag' : 'Bewerbung'}">${field('Vorname', 'firstName', { value: item.firstName, required: true })}${field('Nachname', 'lastName', { value: item.lastName, required: true })}${field('Discord-Name', 'discord', { value: item.discord })}${details}${field('Status', 'status', { value: item.status, choices: statuses })}${appointmentField}${field('Interne Notiz', 'internalNote', { type: 'textarea', value: item.internalNote, full: true })}<div class="form-actions"><span class="hint">Eingang: ${formatDate(item.createdAt, true)}</span><button class="button" type="submit">Vorgang speichern</button></div></form>`;
   const recipientLabel = isRequest ? 'antragstellende Person' : 'Bewerber:in';
   const messages = `<section class="staff-messages"><div class="eyebrow">Direkter Austausch</div><h3 class="serif">Nachrichten</h3><div class="message-list">${(item.messages || []).length ? item.messages.map((message) => `<article class="message-bubble ${message.authorType === 'staff' ? 'from-applicant' : ''}"><strong>${escapeHtml(message.author)}</strong><p>${escapeHtml(message.text)}</p><time>${formatDate(message.createdAt, true)}</time></article>`).join('') : '<p class="message-empty">Noch keine Nachrichten. Hier kannst du direkt antworten.</p>'}</div><form id="staff-application-message-form" class="message-form" data-application-id="${item.id}"><label class="sr-only" for="staff-application-message">Nachricht an ${recipientLabel}</label><textarea id="staff-application-message" name="text" required maxlength="2000" placeholder="Nachricht an ${recipientLabel} …"></textarea><button class="button" type="submit">Nachricht senden <span aria-hidden="true">→</span></button></form></section>`;
-  modal(`${escapeHtml(item.firstName)} ${escapeHtml(item.lastName)}`, `${form}${messages}`, false, isRequest ? 'Antragseingang' : 'Bewerbungsakte');
+  const reference = `<div class="record-grid"><div class="info-cell"><small>Vorgangs-ID</small><strong>${escapeHtml(submissionReference(item))}</strong></div></div>`;
+  modal(`${escapeHtml(item.firstName)} ${escapeHtml(item.lastName)}`, `${reference}${form}${messages}`, false, isRequest ? 'Antragseingang' : 'Bewerbungsakte');
 }
 
 function formData(form) {
@@ -1851,6 +1868,18 @@ app.addEventListener('change', async (event) => {
 app.addEventListener('input', (event) => {
   if (event.target.name === 'templateSearch' && event.target.closest('#op-report-form')) {
     updateOpTemplateOptions(event.target.closest('form'));
+  }
+  if (event.target.matches('[data-submission-query]')) {
+    const view = event.target.dataset.submissionQuery;
+    const position = event.target.selectionStart;
+    state.submissionQueries[view] = event.target.value;
+    render();
+    const input = document.querySelector(`[data-submission-query="${view}"]`);
+    if (input) {
+      input.focus();
+      input.setSelectionRange(position, position);
+    }
+    return;
   }
   if (event.target.matches('[data-wiki-query]')) {
     state.wikiQuery = event.target.value;

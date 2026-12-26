@@ -20,6 +20,8 @@ Die Startseite stellt das Klinikum, die hauseigene Luftrettung und den Rettungsd
 
 Die Personalverwaltung bearbeitet Bewerbungen, aktualisiert deren Status, plant Gesprächstermine und antwortet direkt. Anträge erscheinen getrennt davon im Mitarbeiterbereich und sind dort nur für aktive ärztliche Mitarbeitende mit der Fachrichtung „Psychologie und Psychiatrie“ sowie für die Administration sichtbar. Zugangstoken werden serverseitig nur als Hash gespeichert.
 
+In den Listen und Details von Bewerbungen und Anträgen steht dieselbe achtstellige Vorgangs-ID wie in der Discord-Benachrichtigung. Beide Listen lassen sich nach dieser Kurz-ID oder der vollständigen Vorgangs-ID durchsuchen; bei gleichen Kurz-IDs erscheinen alle passenden Vorgänge.
+
 ## Discord-Benachrichtigungen
 
 Lege das Bot-Token als serverseitige Umgebungsvariable `DISCORD_BOT_TOKEN` fest. Der Bot muss in den unten genannten Channels Nachrichten senden und Embeds einbetten dürfen. Das Token wird weder im Repository gespeichert noch an den Browser ausgegeben. Die Channel-IDs sind in `server.js` hinterlegt.
