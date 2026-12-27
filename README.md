@@ -116,6 +116,8 @@ Jede neue Meldung erstellt zusätzlich eine verknüpfte Patientenakte mit Status
 
 Die Daten werden lokal in `data/clinic.json` bzw. auf Vercel in Neon gespeichert. Voranmeldungen erscheinen im Klinikportal und können im vorgesehenen Discord-Channel angekündigt werden; medizinische Details bleiben im Portal. Bestehende Integrationen müssen vor dem nächsten Versand eine `externalId` ergänzen und einen Schlüssel konfigurieren.
 
+Angemeldete Mitarbeitende aller Rollen erhalten bei neuen Voranmeldungen eine Portalbenachrichtigung. Für den kurzen Alarmton muss in jedem geöffneten Tab die Glocke aktiviert werden; für Systembenachrichtigungen muss außerdem die Browserberechtigung erteilt werden. Das Portal muss geöffnet und angemeldet bleiben; Browser können Hintergrund-Tabs verzögern oder anhalten. Die Überprüfung erfolgt ungefähr alle zehn Sekunden und ersetzt kein zuverlässiges Alarmsystem.
+
 Für die Liora-Integration kann `report` als optionaler vollständiger Einsatzbericht (maximal 50.000 Zeichen) mitgesendet werden. Er ist nur im geschützten Voranmeldungsdetail sichtbar. `POST /api/prearrivals/status` nimmt mit demselben `X-API-Key` eine Liora-`externalId` entgegen und gibt Empfangsreferenz sowie Meldestatus zurück; so kann Liora den Stand ohne Zugriff auf die Klinikdatenbank abfragen. Statuswerte: `Neu`, `In Bearbeitung`, `Übernommen`, `Abgelehnt` und `Archiviert`. Eine bereits stationär aufgenommene Patientenakte kann nicht nachträglich als abgelehnt markiert werden. Details zur getrennten Vercel-Einrichtung stehen in [VORANMELDUNG_SETUP.txt](./VORANMELDUNG_SETUP.txt).
 
 ## Bereiche und Rollen

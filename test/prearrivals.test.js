@@ -56,6 +56,35 @@ async function request(base, route, { method = 'GET', body, key, cookie, token }
   return { status: response.status, headers: response.headers, body: await response.json() };
 }
 
+test('Voranmeldungsalarm ist für alle Mitarbeiter ohne Patientendetails abrufbar', async (t) => {
+  const { base } = await fixture(t, 'fictional-test-key');
+  assert.equal((await request(base, '/api/prearrival-alerts')).status, 401);
+  const setup = await request(base, '/api/setup', { method: 'POST', body: { username: 'admin', displayName: 'Test', password: 'test-password-123' } });
+  const adminCookie = setup.headers.get('set-cookie').split(';')[0];
+  for (const role of ['personal', 'klinik']) {
+    await request(base, '/api/users', { method: 'POST', cookie: adminCookie, body: {
+      username: role, displayName: 'Test', password: 'test-password-123', role,
+    } });
+  }
+  const cookies = [adminCookie];
+  for (const role of ['personal', 'klinik']) {
+    const login = await request(base, '/api/login', { method: 'POST', body: { username: role, password: 'test-password-123' } });
+    cookies.push(login.headers.get('set-cookie').split(';')[0]);
+  }
+  const body = { externalId: 'alarm-test', firstName: 'Fiktiv', lastName: 'Person', unit: 'RTW 1', sender: 'Team' };
+  const created = await request(base, '/api/prearrivals', { method: 'POST', key: 'fictional-test-key', body });
+  assert.equal(created.status, 201);
+  for (const cookie of cookies) {
+    assert.deepEqual((await request(base, '/api/prearrival-alerts', { cookie })).body, [created.body.id]);
+  }
+  assert.equal((await request(base, '/api/prearrivals', { cookie: cookies[1] })).status, 403);
+  const duplicate = await request(base, '/api/prearrivals', { method: 'POST', key: 'fictional-test-key', body });
+  assert.equal(duplicate.body.duplicate, true);
+  assert.deepEqual((await request(base, '/api/prearrival-alerts', { cookie: adminCookie })).body, [created.body.id]);
+  await request(base, `/api/prearrivals/${created.body.id}`, { method: 'PATCH', cookie: adminCookie, body: { status: 'In Bearbeitung' } });
+  assert.deepEqual((await request(base, '/api/prearrival-alerts', { cookie: adminCookie })).body, [created.body.id]);
+});
+
 test('Antragsanhänge sind dauerhaft, begrenzt und nur für Berechtigte zugänglich', async (t) => {
   const { base, directory } = await fixture(t);
   const create = (requestText) => request(base, '/api/applications', {

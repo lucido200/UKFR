@@ -826,6 +826,11 @@ async function handleApi(request, response, url) {
 
   if (!user) return sendJson(response, 401, { error: 'Bitte melde dich zuerst an.' });
 
+  if (route === '/api/prearrival-alerts' && method === 'GET') {
+    if (!hasRole(user, ['admin', 'klinik', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    return sendJson(response, 200, store.prearrivals.map((item) => item.id));
+  }
+
   if (route === '/api/prearrivals' && method === 'GET') {
     if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     return sendJson(response, 200, store.prearrivals);

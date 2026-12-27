@@ -40,6 +40,59 @@ function createPortal() {
   return { context, listeners, allListeners, app, modalRoot, input, storage };
 }
 
+test('Voranmeldungsalarm meldet nur neue IDs und läuft nicht nach Abmeldung weiter', async () => {
+  const { context } = createPortal();
+  vm.runInContext(`
+    state.user = { id: 'employee', role: 'personal' };
+    globalThis.ids = ['old'];
+    globalThis.messages = [];
+    globalThis.notifications = [];
+    globalThis.sounds = 0;
+    globalThis.window = { Notification: class {
+      static permission = 'granted';
+      constructor(title, options) { notifications.push({ title, options }); }
+    } };
+    api = async () => ids;
+    showToast = (message) => messages.push(message);
+    playPrearrivalAlarm = () => { sounds++; return true; };
+  `, context);
+  await vm.runInContext('checkPrearrivalAlerts(prearrivalAlerts.generation)', context);
+  assert.equal(context.sounds, 0);
+  vm.runInContext("ids = ['new', 'old']", context);
+  await vm.runInContext('checkPrearrivalAlerts(prearrivalAlerts.generation)', context);
+  await vm.runInContext('checkPrearrivalAlerts(prearrivalAlerts.generation)', context);
+  assert.equal(context.sounds, 1);
+  assert.equal(context.messages.length, 1);
+  assert.equal(context.notifications.length, 1);
+  assert.doesNotMatch(context.notifications[0].options.body, /old|new/);
+  vm.runInContext("state.user = null; ids = ['another', 'new', 'old']", context);
+  await vm.runInContext('checkPrearrivalAlerts(prearrivalAlerts.generation)', context);
+  assert.equal(context.sounds, 1);
+});
+
+test('Voranmeldungsalarm ist kurz und meldet fehlenden oder blockierten Ton', () => {
+  const { context } = createPortal();
+  assert.equal(vm.runInContext('playPrearrivalAlarm()', context), false);
+  vm.runInContext(`
+    globalThis.scheduled = [];
+    prearrivalAlerts.audio = {
+      state: 'running', currentTime: 10, destination: {},
+      createOscillator() {
+        return { frequency: {}, connect() {}, start(at) { scheduled.push(['start', at]); }, stop(at) { scheduled.push(['stop', at]); } };
+      },
+      createGain() {
+        return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {} };
+      }
+    };
+  `, context);
+  assert.equal(vm.runInContext('playPrearrivalAlarm()', context), true);
+  const times = context.scheduled.map((entry) => entry[1]);
+  assert.equal(times.length, 6);
+  assert.ok(Math.max(...times) - Math.min(...times) <= 4);
+  vm.runInContext("prearrivalAlerts.audio.state = 'suspended'", context);
+  assert.equal(vm.runInContext('playPrearrivalAlarm()', context), false);
+});
+
 test('Theme-Wechsel erhält Login und geöffnete Akte ohne Neurendern', async () => {
   const { context, allListeners, app, modalRoot, storage } = createPortal();
   vm.runInContext('render = () => { globalThis.rerenders = (globalThis.rerenders || 0) + 1; }', context);

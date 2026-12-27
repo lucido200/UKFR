@@ -368,6 +368,93 @@ function showToast(message, error = false) {
   showToast.timer = setTimeout(() => toast.classList.remove('visible'), 3600);
 }
 
+const prearrivalAlerts = { timer: null, generation: 0, checking: false, seen: null, failed: false, audio: null };
+
+function stopPrearrivalAlerts() {
+  clearInterval(prearrivalAlerts.timer);
+  prearrivalAlerts.timer = null;
+  prearrivalAlerts.generation++;
+  prearrivalAlerts.checking = false;
+  prearrivalAlerts.seen = null;
+  prearrivalAlerts.failed = false;
+}
+
+function playPrearrivalAlarm() {
+  const audio = prearrivalAlerts.audio;
+  if (!audio || audio.state !== 'running') return false;
+  for (let index = 0; index < 3; index++) {
+    const start = audio.currentTime + index * 0.8;
+    const oscillator = audio.createOscillator();
+    const gain = audio.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.value = 740;
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(0.18, start + 0.05);
+    gain.gain.setValueAtTime(0.18, start + 0.45);
+    gain.gain.linearRampToValueAtTime(0, start + 0.5);
+    oscillator.connect(gain);
+    gain.connect(audio.destination);
+    oscillator.start(start);
+    oscillator.stop(start + 0.5);
+  }
+  return true;
+}
+
+async function enablePrearrivalAlarm(button) {
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContext) throw new Error('Dieser Browser unterstützt den Alarmton nicht.');
+  prearrivalAlerts.audio ||= new AudioContext();
+  const notificationPermission = window.Notification?.permission === 'default'
+    ? window.Notification.requestPermission()
+    : null;
+  await prearrivalAlerts.audio.resume();
+  if (prearrivalAlerts.audio.state !== 'running') throw new Error('Der Alarmton wurde vom Browser blockiert.');
+  button.textContent = '🔔';
+  button.title = 'Alarmton für Voranmeldungen aktiviert';
+  button.setAttribute('aria-label', button.title);
+  document.querySelector('[data-prearrival-alarm-hint]')?.remove();
+  if (notificationPermission) await notificationPermission;
+  showToast('Alarmton aktiviert. Das Portal muss geöffnet bleiben.');
+}
+
+async function checkPrearrivalAlerts(generation) {
+  if (prearrivalAlerts.checking || !state.user || generation !== prearrivalAlerts.generation) return;
+  prearrivalAlerts.checking = true;
+  try {
+    const ids = await api('/api/prearrival-alerts', { cache: 'no-store' });
+    if (!state.user || generation !== prearrivalAlerts.generation) return;
+    if (prearrivalAlerts.seen && ids.some((id) => !prearrivalAlerts.seen.has(id))) {
+      const soundPlayed = playPrearrivalAlarm();
+      showToast(soundPlayed
+        ? 'Neue Rettungsdienst-Voranmeldung eingegangen.'
+        : 'Neue Rettungsdienst-Voranmeldung. Alarmton über die Glocke aktivieren.');
+      if (window.Notification?.permission === 'granted') {
+        try {
+          new window.Notification('Neue Rettungsdienst-Voranmeldung', { body: 'Eine neue Voranmeldung ist im Klinikportal eingegangen.' });
+        } catch (error) {
+          console.warn('Browser-Benachrichtigung konnte nicht angezeigt werden:', error);
+        }
+      }
+    }
+    prearrivalAlerts.seen = new Set(ids);
+    prearrivalAlerts.failed = false;
+  } catch (error) {
+    if (generation === prearrivalAlerts.generation && !prearrivalAlerts.failed) {
+      prearrivalAlerts.failed = true;
+      showToast(`Voranmeldungen können nicht überwacht werden: ${error.message}`, true);
+    }
+  } finally {
+    if (generation === prearrivalAlerts.generation) prearrivalAlerts.checking = false;
+  }
+}
+
+function startPrearrivalAlerts() {
+  stopPrearrivalAlerts();
+  const generation = prearrivalAlerts.generation;
+  void checkPrearrivalAlerts(generation);
+  prearrivalAlerts.timer = setInterval(() => checkPrearrivalAlerts(generation), 10000);
+}
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
@@ -562,7 +649,7 @@ function layout(content) {
     <nav class="nav-groups" aria-label="Hauptnavigation">${desktopNavigation}</nav>
     <nav class="mobile-group-nav" aria-label="Arbeitsbereiche">${mobileSections}</nav>
     <div class="sidebar-bottom"><div class="user-block"><span class="avatar">${escapeHtml(initials(state.user.displayName))}</span><span class="user-meta"><strong>${escapeHtml(state.user.displayName)}</strong><small>${roleLabels[state.user.role]}</small></span></div><button class="logout-button" type="button" data-action="logout" title="Abmelden">⏻&nbsp; Abmelden</button></div>
-  </aside><main class="main"><header class="topbar"><div class="window-controls" aria-hidden="true"><span></span><span></span><span></span></div><span class="crumb">${active?.label || 'Desktop'} <small>${activeSection?.label || 'UKF Fichtenried'}</small></span><span class="topbar-date">${now}</span><div class="topbar-actions"><button class="theme-toggle" type="button" data-action="theme-toggle" title="${document.documentElement.dataset.theme === 'dark' ? 'Helles Design' : 'Dunkles Design'}" aria-label="Farbschema wechseln">${document.documentElement.dataset.theme === 'dark' ? '☀' : '☾'}</button><button class="topbar-logout" type="button" data-action="logout" title="Abmelden" aria-label="Abmelden">⏻</button></div></header>${mobileSubnavigation}<div class="content">${content}</div></main></div><div id="modal-root"></div>`;
+  </aside><main class="main"><header class="topbar"><div class="window-controls" aria-hidden="true"><span></span><span></span><span></span></div><span class="crumb">${active?.label || 'Desktop'} <small>${activeSection?.label || 'UKF Fichtenried'}</small></span><span class="topbar-date">${now}</span><div class="topbar-actions"><button class="theme-toggle" type="button" data-action="enable-prearrival-alarm" title="${prearrivalAlerts.audio?.state === 'running' ? 'Alarmton für Voranmeldungen aktiviert' : 'Alarmton für Voranmeldungen aktivieren'}" aria-label="${prearrivalAlerts.audio?.state === 'running' ? 'Alarmton für Voranmeldungen aktiviert' : 'Alarmton für Voranmeldungen aktivieren'}">${prearrivalAlerts.audio?.state === 'running' ? '🔔' : '🔕'}</button><button class="theme-toggle" type="button" data-action="theme-toggle" title="${document.documentElement.dataset.theme === 'dark' ? 'Helles Design' : 'Dunkles Design'}" aria-label="Farbschema wechseln">${document.documentElement.dataset.theme === 'dark' ? '☀' : '☾'}</button><button class="topbar-logout" type="button" data-action="logout" title="Abmelden" aria-label="Abmelden">⏻</button></div></header>${mobileSubnavigation}<div class="content">${content}</div></main></div><div id="modal-root"></div>`;
 }
 
 function stat(label, value, tone = '') {
@@ -610,6 +697,7 @@ function dashboardView() {
     users: 'Zugriffe',
   };
   return `${pageHeading('Desktop', `Guten Tag, ${escapeHtml(state.user.displayName.split(' ')[0])}.`, 'Wähle eine Anwendung für deinen Arbeitsbereich.')}
+    ${prearrivalAlerts.audio?.state === 'running' ? '' : '<div class="notice-strip" data-prearrival-alarm-hint style="margin-bottom:14px">Für neue Rettungsdienst-Voranmeldungen den Alarmton über die Glocke oben aktivieren. Das Portal muss geöffnet bleiben.</div>'}
     <section class="desktop-app-grid" aria-label="UKF Anwendungen">${availableApps.map((item) => `<button type="button" class="desktop-app ${state.view === item.id ? 'active' : ''}" data-view="${item.id}"><span class="desktop-app-icon" aria-hidden="true">${item.symbol}</span><span class="desktop-app-name">${item.label}</span><small>${appDescriptions[item.id]}</small><span class="desktop-app-arrow" aria-hidden="true">→</span></button>`).join('')}</section>
     <section class="stats-grid">${stats || stat('Klinikportal', 'Bereit')}</section>
     <div class="dashboard-grid"><section class="panel"><header class="panel-head"><h2>Aktuelle Patientenbewegungen</h2><small>Letzte Änderungen</small></header><div class="panel-body">${recent.length ? `<div class="history-list">${recent.map((event) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(event.type)} · ${escapeHtml(event.name)}</strong><span>${escapeHtml(event.text)}</span><small>${formatDate(event.at, true)}</small></div></div>`).join('')}</div>` : '<div class="empty-state"><strong>Noch keine Einträge</strong>Aktivitäten in Patientenakten erscheinen hier.</div>'}</div></section>
@@ -1447,6 +1535,7 @@ async function submitForm(form) {
     const endpoint = form.dataset.setup === 'true' ? '/api/setup' : '/api/login';
     const result = await api(endpoint, { method: 'POST', body: data });
     state.user = result.user;
+    startPrearrivalAlerts();
     await loadView('dashboard');
   } else if (form.id === 'admission-form') {
     if (!data.roomId || !data.bedId || !data.destinationCategory) throw new Error('Bitte Zielbereich, Raum und Bett auswählen.');
@@ -1824,13 +1913,17 @@ app.addEventListener('click', async (event) => {
         app.innerHTML = loginPage(setup.setupNeeded);
       } catch (error) { showToast(error.message, true); }
     } else if (action === 'public') {
+      stopPrearrivalAlerts();
       state.user = null;
       render();
     } else if (action === 'logout') {
       await api('/api/logout', { method: 'POST' });
+      stopPrearrivalAlerts();
       state.user = null;
       render();
       showToast('Du wurdest abgemeldet.');
+    } else if (action === 'enable-prearrival-alarm') {
+      try { await enablePrearrivalAlarm(actionButton); } catch (error) { showToast(error.message, true); }
     } else if (action === 'admit-patient') await admissionForm();
     else if (action === 'add-staff') addStaffForm();
     else if (action === 'add-user') addUserForm();
@@ -2210,6 +2303,7 @@ async function start() {
     const result = await api('/api/session');
     if (result.user) {
       state.user = result.user;
+      startPrearrivalAlerts();
       await loadView('dashboard');
     } else {
       await loadApplicantPortal();
