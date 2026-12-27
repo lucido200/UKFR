@@ -6,8 +6,12 @@ const vm = require('node:vm');
 
 function createPortal() {
   const listeners = {};
+  const allListeners = {};
   const app = {
-    addEventListener(type, listener) { listeners[type] = listener; },
+    addEventListener(type, listener) {
+      listeners[type] = listener;
+      (allListeners[type] ||= []).push(listener);
+    },
   };
   const modalRoot = { innerHTML: '' };
   const input = {
@@ -25,15 +29,109 @@ function createPortal() {
     },
     addEventListener() {},
   };
+  const storage = new Map();
   const context = vm.createContext({
     document,
-    localStorage: { getItem() { return null; }, setItem() {} },
+    localStorage: { getItem(key) { return storage.get(key) ?? null; }, setItem(key, value) { storage.set(key, String(value)); } },
     Intl,
   });
   const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   vm.runInContext(source.replace(/\nstart\(\);\s*$/, '\n'), context);
-  return { context, listeners, modalRoot, input };
+  return { context, listeners, allListeners, app, modalRoot, input, storage };
 }
+
+test('Theme-Wechsel erhält Login und geöffnete Akte ohne Neurendern', async () => {
+  const { context, allListeners, app, modalRoot, storage } = createPortal();
+  vm.runInContext('render = () => { globalThis.rerenders = (globalThis.rerenders || 0) + 1; }', context);
+  const button = {
+    dataset: { action: 'theme-toggle' },
+    classList: { contains(name) { return name === 'public-theme-toggle'; } },
+    hasAttribute() { return false; },
+  };
+  const click = () => allListeners.click[0]({ target: { closest(selector) { return selector === '[data-action]' ? button : null; } } });
+  app.innerHTML = 'Login mit nicht gespeicherter Eingabe';
+  await click();
+  assert.equal(app.innerHTML, 'Login mit nicht gespeicherter Eingabe');
+  assert.equal(button.textContent, '☀ Helles Design');
+  assert.equal(storage.get('ukf-theme'), 'dark');
+  assert.equal(context.rerenders, undefined);
+
+  vm.runInContext("state.user = { role: 'admin' }; state.view = 'patients'; state.patientDetailTab = 'versorgung'", context);
+  modalRoot.innerHTML = 'Geöffnete Akte mit nicht gespeicherter Eingabe';
+  button.classList.contains = () => false;
+  button.hasAttribute = (name) => name === 'title';
+  await click();
+  assert.equal(modalRoot.innerHTML, 'Geöffnete Akte mit nicht gespeicherter Eingabe');
+  assert.equal(button.textContent, '☾');
+  assert.equal(button.title, 'Dunkles Design');
+  assert.equal(storage.get('ukf-theme'), 'light');
+  assert.equal(vm.runInContext('state.view', context), 'patients');
+  assert.equal(vm.runInContext('state.patientDetailTab', context), 'versorgung');
+  assert.equal(context.rerenders, undefined);
+});
+
+test('Mehrere lokale Zugänge einschließlich altem Zugang lassen sich auswählen', async () => {
+  const { context, storage } = createPortal();
+  storage.set('ukf-application-access', JSON.stringify({ id: 'legacy-123456', token: 'old-token' }));
+  storage.set('ukf-application-accesses', JSON.stringify([{ id: 'new-123456', token: 'new-token', label: 'Beschwerde' }]));
+  vm.runInContext(`api = async (path, options) => ({
+    id: path.includes('legacy-123456') ? 'legacy-123456' : 'new-123456',
+    submissionType: 'Antrag', requestType: 'Beschwerde', status: 'Eingegangen', messages: [],
+    createdAt: '2026-01-01', tokenUsed: options.headers.Authorization
+  })`, context);
+  await vm.runInContext("loadApplicantPortal('new-123456')", context);
+  assert.equal(vm.runInContext('state.applicantAccesses.length', context), 2);
+  assert.equal(vm.runInContext('state.trackedApplication.application.tokenUsed', context), 'Bearer new-token');
+  assert.match(vm.runInContext('renderApplicantPortal()', context), /data-applicant-select/);
+  await vm.runInContext("loadApplicantPortal('legacy-123456')", context);
+  assert.equal(vm.runInContext('state.trackedApplication.application.tokenUsed', context), 'Bearer old-token');
+  assert.equal(storage.get('ukf-application-selected'), 'legacy-123456');
+  assert.equal(JSON.parse(storage.get('ukf-application-accesses')).length, 2);
+  assert.match(vm.runInContext('renderApplicantPortal()', context), /name="attachment"/);
+  await vm.runInContext('loadApplicantPortal()', context);
+  assert.equal(vm.runInContext('state.trackedApplication.id', context), 'legacy-123456');
+});
+
+test('Vitaldiagramm zeigt passende Skalenwerte und maßstabsgetreue Uhrzeiten', () => {
+  const { context } = createPortal();
+  vm.runInContext(`
+    globalThis.patient = { vitalsHistory: [
+      { at: '2026-01-01T10:00:00', values: { pulse: '60', bloodPressure: '120/80' } },
+      { at: '2026-01-01T10:30:00', values: { pulse: '80', bloodPressure: '130/85' } },
+      { at: '2026-01-01T12:00:00', values: { pulse: '100', bloodPressure: '140/90' } }
+    ] };
+  `, context);
+  const chart = vm.runInContext("vitalChart(patient, { key: 'pulse', label: 'Puls', unit: 'bpm' })", context);
+  assert.match(chart, /y="20" text-anchor="end" dominant-baseline="middle">106,4<\/text>/);
+  assert.match(chart, /y="40" text-anchor="end" dominant-baseline="middle">93,2<\/text>/);
+  assert.match(chart, /y="60" text-anchor="end" dominant-baseline="middle">80<\/text>/);
+  assert.match(chart, /cx="119\.5" cy="60\.0"/);
+  for (const time of ['10:00', '11:00', '12:00']) assert.match(chart, new RegExp(`>${time}<tspan`));
+  assert.match(chart, /01\.01\.26/);
+  const pressure = vm.runInContext("vitalChart(patient, { key: 'bloodPressure', label: 'Blutdruck', unit: 'mmHg' })", context);
+  assert.match(pressure, /Systolisch/);
+  assert.match(pressure, /Diastolisch/);
+  assert.equal((pressure.match(/<circle /g) || []).length, 6);
+});
+
+test('Vitaldiagramm behandelt einzelne, datumsübergreifende und ungültige Messzeiten', () => {
+  const { context } = createPortal();
+  const metric = "{ key: 'temperature', label: 'Temperatur', unit: '°C' }";
+  const single = vm.runInContext(`vitalChart({ vitalsHistory: [{ at: '2026-01-01T23:30:00', values: { temperature: '37.1' } }] }, ${metric})`, context);
+  assert.match(single, /cx="48"/);
+  assert.equal((single.match(/>23:30<tspan/g) || []).length, 1);
+  assert.match(single, />37,1<\/text>/);
+  const acrossDays = vm.runInContext(`vitalChart({ vitalsHistory: [
+    { at: '2026-01-01T23:30:00', values: { temperature: '37' } },
+    { at: '2026-01-02T00:30:00', values: { temperature: '38' } }
+  ] }, ${metric})`, context);
+  assert.match(acrossDays, /01\.01\.26/);
+  assert.match(acrossDays, /02\.01\.26/);
+  const invalid = vm.runInContext(`vitalChart({ vitalsHistory: [{ at: '', values: { temperature: '37' } }] }, ${metric})`, context);
+  assert.match(invalid, /Zeit unbekannt/);
+  assert.match(invalid, /nicht maßstabsgetreu/);
+  assert.match(invalid, /cx="48"/);
+});
 
 test('Bewerbungen und Anträge zeigen die Discord-Kurz-ID und finden passende Vorgänge', () => {
   const { context, modalRoot } = createPortal();
@@ -123,7 +221,202 @@ test('Voranmeldungen verlinken die Akte und zeigen die ausstehende Bettzuweisung
   vm.runInContext("state.patientDetailTab = 'versorgung'", context);
   vm.runInContext('patientDetail(state.patients[0])', context);
   assert.match(modalRoot.innerHTML, /Vitalwerte<\/h3>/);
+  assert.match(modalRoot.innerHTML, /<h3 class="section-title">xABCDE<\/h3>/);
+  assert.match(modalRoot.innerHTML, /data-action="edit-xabcde"/);
+  assert.match(modalRoot.innerHTML, /data-action="download-rescue-protocol"/);
+  assert.match(modalRoot.innerHTML, /data-action="add-rescue-medication"/);
+  assert.doesNotMatch(modalRoot.innerHTML, /Rettungsdienstprotokoll · xABCDE/);
   assert.doesNotMatch(modalRoot.innerHTML, /id="patient-edit-form"/);
+  vm.runInContext("state.patientDetailTab = 'bearbeiten'", context);
+  vm.runInContext('patientDetail(state.patients[0])', context);
+  assert.match(modalRoot.innerHTML, /<h3>Stammdaten<\/h3>/);
+  assert.match(modalRoot.innerHTML, /<h3>Medizinische Angaben<\/h3>/);
+  assert.match(modalRoot.innerHTML, /<h3>Notfallkontakte und Angehörige<\/h3>/);
+  assert.doesNotMatch(modalRoot.innerHTML, /name="(?:pulse|bloodPressure|rescueX)"/);
+  assert.doesNotMatch(modalRoot.innerHTML, /data-xabcde-field/);
+  vm.runInContext(`state.patientDetailTab = 'verlauf'; state.patients[0].documents = [{
+    id: 'doc-1', title: '<test>.pdf', status: 'Hochgeladen', createdAt: new Date().toISOString(), attachment: { name: '<test>.pdf' }
+  }]`, context);
+  vm.runInContext('patientDetail(state.patients[0])', context);
+  assert.match(modalRoot.innerHTML, /id="patient-document-upload-form"/);
+  assert.match(modalRoot.innerHTML, /data-download-patient-document="doc-1"/);
+  assert.match(modalRoot.innerHTML, /&lt;test&gt;\.pdf/);
+  assert.doesNotMatch(modalRoot.innerHTML, /data-print-document="doc-1"/);
+});
+
+test('xABCDE-Bearbeitung übernimmt vorhandene Angaben und sendet nur xABCDE', async () => {
+  const { context, modalRoot } = createPortal();
+  vm.runInContext(`
+    state.user = { displayName: 'Test', role: 'admin' };
+    state.patientDetailTab = 'versorgung';
+    state.patients = [{ id: 'patient-1', rescueProtocol: { a: 'Atemweg frei\\nZusätzlicher Befund' }, rescueHandoff: { enabled: true, unit: 'RTW 1' }, vitals: { pulse: '80' } }];
+    state.activePatient = 'patient-1';
+    xABCDEEditForm(state.patients[0]);
+  `, context);
+  assert.match(modalRoot.innerHTML, /id="xabcde-edit-form"/);
+  assert.match(modalRoot.innerHTML, /value="Atemweg frei" checked/);
+  assert.match(modalRoot.innerHTML, /Zusätzlicher Befund/);
+  assert.equal((modalRoot.innerHTML.match(/data-xabcde-field=/g) || []).length, 6);
+  vm.runInContext(`
+    formData = () => ({ rescueX: '', rescueA: 'Patient intubiert', rescueB: '', rescueC: '', rescueD: '', rescueE: '' });
+    api = async (path, options) => { globalThis.sent = { path, options }; return { ...state.patients[0], rescueProtocol: options.body.rescueProtocol }; };
+    render = () => {};
+    patientDetail = (patient) => { globalThis.updatedPatient = patient; };
+    showToast = () => {};
+  `, context);
+  await vm.runInContext("submitForm({ id: 'xabcde-edit-form' })", context);
+  assert.equal(context.sent.path, '/api/patients/patient-1');
+  assert.deepEqual(Object.keys(context.sent.options.body), ['rescueProtocol']);
+  assert.equal(context.sent.options.body.rescueProtocol.a, 'Patient intubiert');
+  assert.equal(context.updatedPatient.rescueHandoff.unit, 'RTW 1');
+  assert.equal(context.updatedPatient.vitals.pulse, '80');
+  assert.equal(vm.runInContext('state.patientDetailTab', context), 'versorgung');
+  vm.runInContext("formData = () => ({ rescueX: 'x'.repeat(2001), rescueA: '', rescueB: '', rescueC: '', rescueD: '', rescueE: '' })", context);
+  await assert.rejects(vm.runInContext("submitForm({ id: 'xabcde-edit-form' })", context), /höchstens 2000 Zeichen/);
+});
+
+test('Patienten-Upload aktualisiert die geöffnete Akte und nutzt den geschützten Download', async () => {
+  const { context, allListeners } = createPortal();
+  vm.runInContext(`
+    state.user = { role: 'admin' };
+    state.patientDetailTab = 'verlauf';
+    state.activePatient = 'patient-1';
+    state.patients = [{ id: 'patient-1', documents: [], events: [] }];
+    formData = () => ({});
+    messageData = async () => ({ attachment: { name: 'test.pdf', data: 'JVBERi0=' } });
+    api = async (path, options) => {
+      globalThis.lastRequest = { path, options };
+      return options ? { patient: { id: 'patient-1', documents: [{ id: 'doc-1' }], events: [] } } : { name: 'test.pdf', data: 'JVBERi0=' };
+    };
+    render = () => {};
+    patientDetail = (patient) => { globalThis.updatedPatient = patient; };
+    showToast = () => {};
+    saveAttachment = (attachment) => { globalThis.savedAttachment = attachment; };
+  `, context);
+  await vm.runInContext("submitForm({ id: 'patient-document-upload-form' })", context);
+  assert.equal(context.lastRequest.path, '/api/patients/patient-1/documents');
+  assert.equal(context.lastRequest.options.body.type, 'Upload');
+  assert.equal(context.updatedPatient.documents[0].id, 'doc-1');
+  const handler = allListeners.click[allListeners.click.length - 1];
+  await handler({ target: { closest(selector) {
+    return selector === '[data-download-patient-document]' ? { dataset: { downloadPatientDocument: 'doc-1' } } : null;
+  } } });
+  assert.equal(context.lastRequest.path, '/api/patients/patient-1/documents/doc-1/file');
+  assert.equal(context.savedAttachment.name, 'test.pdf');
+  assert.equal(vm.runInContext('state.patientDetailTab', context), 'verlauf');
+});
+
+test('Arztbrief-Freigabe zeigt sofort den richtigen Titel im Verlauf', async () => {
+  const { context, allListeners } = createPortal();
+  vm.runInContext(`
+    state.user = { id: 'arzt', role: 'klinik' };
+    state.activePatient = 'patient-1';
+    state.patients = [{ id: 'patient-1', documents: [{ id: 'doc-1', title: 'Testbrief' }], events: [] }];
+    api = async () => ({ status: 'Freigegeben', approvedByName: 'Testarzt', approvedAt: '2026-01-01' });
+    render = () => {};
+    patientDetail = () => {};
+    showToast = () => {};
+  `, context);
+  const handler = allListeners.click[allListeners.click.length - 1];
+  await handler({ target: { closest(selector) {
+    return selector === '[data-approve-document]' ? { dataset: { approveDocument: 'doc-1' } } : null;
+  } } });
+  assert.equal(vm.runInContext('state.patients[0].events[0].text', context), 'Testbrief · Testarzt');
+});
+
+test('Patientenakte zeigt Konsilrückmeldungen als Text im Verlauf', () => {
+  const { context, modalRoot } = createPortal();
+  vm.runInContext(`
+    state.user = { role: 'admin' };
+    state.patientDetailTab = 'verlauf';
+    patientDetail({
+      id: 'patient-1', firstName: 'Test', lastName: 'Patient', vitals: {}, vitalsHistory: [],
+      consults: [{ specialty: 'Kardiologie', status: 'Abgeschlossen', reason: 'Testfrage', response: '<Testantwort>', at: '2026-01-01' }],
+      diagnoses: [], surgeries: [], documents: [], events: []
+    });
+  `, context);
+  assert.match(modalRoot.innerHTML, /Ärztliche Rückmeldung: &lt;Testantwort&gt;/);
+});
+
+test('Patientenaktionen stehen unter Versorgung statt unter Kontakte', () => {
+  const { context, modalRoot } = createPortal();
+  vm.runInContext(`
+    state.user = { role: 'admin' };
+    state.patients = [{ id: 'patient-1', firstName: 'Test', lastName: 'Patient', status: 'Stationär',
+      vitals: {}, vitalsHistory: [], diagnoses: [], consults: [], surgeries: [], documents: [], events: [] }];
+    state.patientDetailTab = 'versorgung';
+    patientDetail(state.patients[0]);
+  `, context);
+  assert.match(modalRoot.innerHTML, /data-patient-action="transfer"/);
+  assert.match(modalRoot.innerHTML, /data-patient-action="consult"/);
+  assert.match(modalRoot.innerHTML, /data-patient-action="surgery"/);
+  assert.match(modalRoot.innerHTML, /data-patient-action="discharge"/);
+  vm.runInContext("state.patientDetailTab = 'kontakte'; patientDetail(state.patients[0]);", context);
+  assert.doesNotMatch(modalRoot.innerHTML, /data-patient-action=/);
+});
+
+test('OP-Abschluss sendet Bericht und Abschluss gemeinsam und lässt bei Fehlern den Zustand unverändert', async () => {
+  const { context } = createPortal();
+  vm.runInContext(`
+    state.user = { id: 'arzt', displayName: 'Testarzt', role: 'klinik' };
+    state.view = 'surgeries';
+    state.patients = [{ id: 'patient-1', surgeries: [{ id: 'op-1', procedure: 'Test-OP', status: 'In Durchführung' }], documents: [], events: [] }];
+    formData = () => ({ title: 'Testbericht', treatment: 'Durchführung' });
+    globalThis.requests = [];
+    api = async (path, options) => {
+      globalThis.requests.push({ path, options });
+      if (globalThis.failUpload) throw new Error('Speichern fehlgeschlagen');
+      return { id: 'doc-1', title: 'Testbericht', surgeon: 'Testarzt', createdAt: '2026-01-01' };
+    };
+    render = () => {};
+    loadView = async () => {};
+    showToast = () => {};
+  `, context);
+  const form = "{ id: 'complete-surgery-report-form', dataset: { patientId: 'patient-1', surgeryId: 'op-1' } }";
+  context.failUpload = true;
+  await assert.rejects(vm.runInContext(`submitForm(${form})`, context), /Speichern fehlgeschlagen/);
+  assert.equal(vm.runInContext('state.patients[0].surgeries[0].status', context), 'In Durchführung');
+  context.failUpload = false;
+  await vm.runInContext(`submitForm(${form})`, context);
+  assert.equal(context.requests.length, 2);
+  assert.equal(context.requests[1].path, '/api/patients/patient-1/documents');
+  assert.equal(context.requests[1].options.body.completeSurgery, true);
+  assert.equal(vm.runInContext('state.patients[0].surgeries[0].status', context), 'Dokumentiert');
+});
+
+test('OP-Vorlagen erfordern eine passende Auswahl und funktionieren auch beim Abschluss', async () => {
+  const { context, allListeners, modalRoot } = createPortal();
+  vm.runInContext(`
+    state.user = { displayName: 'Testarzt', role: 'admin' };
+    openOpReportForm({ id: 'patient-1' }, { id: 'op-1', procedure: 'Fiktiver Eingriff' }, true);
+  `, context);
+  assert.match(modalRoot.innerHTML, /<option value="">Bitte Vorlage auswählen<\/option>/);
+  assert.match(modalRoot.innerHTML, /name="title"[^>]*value="Fiktiver Eingriff"/);
+  assert.match(modalRoot.innerHTML, /name="diagnosis"[^>]*><\/textarea>/);
+  assert.match(vm.runInContext("opTemplateOptionsMarkup('Sonstige Eingriffe')", context), /Sonstige Operation/);
+  vm.runInContext(`
+    globalThis.templateForm = { elements: {
+      title: {}, diagnosis: {}, findings: {}, treatment: {}, course: {}
+    } };
+    updateOpTemplateOptions = () => { globalThis.filterCalls = (globalThis.filterCalls || 0) + 1; };
+  `, context);
+  const target = {
+    name: 'opCategory',
+    matches() { return false; },
+    closest(selector) {
+      if (selector === '#op-report-form, #complete-surgery-report-form' || selector === 'form') return context.templateForm;
+      return null;
+    },
+  };
+  await allListeners.change[0]({ target });
+  assert.equal(context.filterCalls, 1);
+  target.name = 'templateSearch';
+  allListeners.input[0]({ target });
+  assert.equal(context.filterCalls, 2);
+  target.name = 'template';
+  target.value = 'Osteosynthese';
+  await allListeners.change[0]({ target });
+  assert.equal(context.templateForm.elements.title.value, 'Osteosynthese');
 });
 
 test('Aufnahmeformular bietet ankreuzbares xABCDE ohne manuellen Übergabeanhang', async () => {

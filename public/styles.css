@@ -398,9 +398,9 @@ td strong { font-size: 12px; }
 .modal-body { position: relative; z-index: 2; }
 .modal textarea, .modal input, .modal select { pointer-events: auto; opacity: 1; }
 .modal.narrow { width: min(100%, 560px); }
-.modal-head { position: sticky; z-index: 1; top: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 23px; border-bottom: 1px solid var(--line); background: white; }
+.modal-head { position: sticky; z-index: 3; top: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 23px; border-bottom: 1px solid var(--line); background: white; }
 .modal-head h2 { margin: 4px 0 0; font-size: 21px; }
-.modal-close { width: 32px; height: 32px; border: 1px solid var(--line); background: white; color: var(--ink); font-size: 19px; }
+.modal-close { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); background: var(--white); color: var(--ink); font-size: 22px; line-height: 1; }
 .modal-body { padding: 20px 23px 23px; }
 .modal-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 17px; }
 .section-title { display: flex; align-items: center; gap: 8px; margin: 21px 0 11px; font-size: 12px; }
@@ -414,13 +414,16 @@ td strong { font-size: 12px; }
 .vital-chart svg { display: block; width: 100%; height: auto; margin-top: 5px; overflow: visible; }
 .chart-gridline { fill: none; stroke: #e4ebe4; stroke-width: 1; }
 .chart-line { fill: none; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-.chart-date { fill: var(--muted); font-family: "Segoe UI", Arial, sans-serif; font-size: 8px; }
+.chart-axis { fill: var(--ink); font-family: "Segoe UI", Arial, sans-serif; font-size: 10px; font-variant-numeric: tabular-nums; }
+.chart-warning { color: var(--muted); font-size: 10px; line-height: 1.4; }
 .chart-legend { display: flex; gap: 12px; color: var(--muted); font-size: 9px; }
 .chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .chart-legend i { width: 8px; height: 8px; border-radius: 50%; background: #168153; }
 .chart-legend .chart-diastolic { background: #ce7959; }
 .empty-chart { min-height: 75px; display: grid; place-items: center; color: var(--muted); font-size: 10px; }
 .patient-document-list { display: grid; gap: 8px; }
+.patient-document-upload { display: grid; justify-items: start; gap: 8px; margin-bottom: 14px; }
+.patient-document-upload small { color: var(--muted); font-size: 10px; }
 .patient-document { padding: 11px 12px; border: 1px solid #e1e9e1; background: #fbfdfb; }
 .patient-document-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 5px; }
 .patient-document-heading strong, .patient-document-heading small { display: block; }
@@ -536,6 +539,12 @@ td strong { font-size: 12px; }
 .message-form { display: flex; align-items: flex-end; gap: 9px; margin-top: 13px; }
 .message-form textarea { flex: 1; min-height: 46px; max-height: 120px; padding: 11px; resize: vertical; border: 1px solid #d7dfd7; background: white; color: #24352a; font: inherit; font-size: 11px; }
 .message-form .button { min-height: 42px; font-size: 10px; }
+.message-form:has(.attachment-input) { flex-wrap: wrap; }
+.attachment-input { display: grid; gap: 5px; width: 100%; color: #718077; font-size: 10px; }
+.attachment-input input { max-width: 100%; font: inherit; }
+.attachment-download { display: block; margin: 6px 0; overflow-wrap: anywhere; text-align: left; }
+.portal-selector { display: grid; gap: 5px; margin-bottom: 16px; font-size: 11px; }
+.portal-selector select { max-width: 100%; padding: 8px; color: var(--ink); background: var(--surface, white); border: 1px solid #d7dfd7; }
 .portal-footnote { margin: 10px 0 0; color: #89948d; font-size: 9px; line-height: 1.5; }
 .public-bottom { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 32px clamp(22px, 7vw, 100px); background: #132a20; color: white; }
 .public-bottom .public-brand { margin-bottom: 13px; }

@@ -72,6 +72,7 @@ let store;
 let floorPlan;
 let databasePool;
 let initializationPromise;
+let localPersistQueue = Promise.resolve();
 
 function id() {
   return crypto.randomUUID();
@@ -137,9 +138,14 @@ async function persist() {
     return;
   }
   const temporaryFile = `${DATA_FILE}.${process.pid}.tmp`;
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  await fs.writeFile(temporaryFile, JSON.stringify(store, null, 2), { mode: 0o600 });
-  await fs.rename(temporaryFile, DATA_FILE);
+  const snapshot = JSON.stringify(store, null, 2);
+  const write = async () => {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(temporaryFile, snapshot, { mode: 0o600 });
+    await fs.rename(temporaryFile, DATA_FILE);
+  };
+  localPersistQueue = localPersistQueue.then(write, write);
+  await localPersistQueue;
 }
 
 async function loadStore() {
@@ -324,7 +330,50 @@ function publicUser(user) {
 
 function safeApplication(application) {
   const { applicantAccessHash, ...safe } = application;
-  return safe;
+  return { ...safe, messages: safeMessages(application.messages) };
+}
+
+function safeMessages(messages) {
+  return (messages || []).map((message) => {
+    if (!message.attachment) return message;
+    const { data, ...attachment } = message.attachment;
+    return { ...message, attachment };
+  });
+}
+
+function validateAttachment(file) {
+  if (!file || typeof file.name !== 'string' || !file.name.trim() || file.name.length > 150
+    || /[\/\\\x00-\x1f\x7f]/.test(file.name) || typeof file.data !== 'string'
+    || file.data.length > Math.ceil(512 * 1024 / 3) * 4
+    || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(file.data)) {
+    return { error: 'Ungültiger Anhang oder Datei größer als 512 KB.' };
+  }
+  const bytes = Buffer.from(file.data, 'base64');
+  const extension = path.extname(file.name).toLowerCase();
+  const valid = (extension === '.pdf' && bytes.subarray(0, 5).toString() === '%PDF-')
+    || (extension === '.png' && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')))
+    || ((extension === '.jpg' || extension === '.jpeg') && bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex')));
+  if (!valid || !bytes.length || bytes.length > 512 * 1024 || bytes.toString('base64') !== file.data) {
+    return { error: 'Bitte eine gültige PDF-, PNG- oder JPEG-Datei bis 512 KB auswählen.' };
+  }
+  return { attachment: { id: id(), name: file.name.trim(), size: bytes.length, data: file.data } };
+}
+
+function safeDocument(document) {
+  if (!document.attachment) return document;
+  const { data, ...attachment } = document.attachment;
+  return { ...document, attachment };
+}
+
+function safePatient(patient) {
+  return {
+    ...patient,
+    ...(patient.documents ? { documents: patient.documents.map(safeDocument) } : {}),
+    ...(patient.consults ? { consults: patient.consults.map((consult) => {
+      const response = store.consultDetails[consult.id]?.response;
+      return response ? { ...consult, response } : consult;
+    }) } : {}),
+  };
 }
 
 function applicantApplication(application) {
@@ -336,7 +385,7 @@ function applicantApplication(application) {
     status: application.status,
     createdAt: application.createdAt,
     interviewAt: application.interviewAt || '',
-    messages: application.messages || [],
+    messages: safeMessages(application.messages),
   };
 }
 
@@ -484,7 +533,7 @@ function requiredText(value, label, maxLength = 500) {
   return value.trim().slice(0, maxLength);
 }
 
-function recordVitals(patient, values, recordedBy) {
+function recordVitals(patient, values, recordedBy, recordRepeat = false) {
   const previousVitals = patient.vitals || {};
   const nextVitals = Object.fromEntries(['bloodPressure', 'pulse', 'temperature', 'oxygen', 'bloodGlucose', 'etco2', 'respiratoryRate'].map((field) => {
     const submitted = String(values[field] ?? '').trim();
@@ -495,7 +544,8 @@ function recordVitals(patient, values, recordedBy) {
   const changed = Object.keys(nextVitals).some((field) => nextVitals[field] !== String(patient.vitals?.[field] || ''));
   patient.vitals = nextVitals;
   patient.vitalsHistory ||= [];
-  if (hasMeasurement && (changed || !previousMeasurement)) {
+  const hasSubmittedMeasurement = Object.keys(nextVitals).some((field) => String(values[field] ?? '').trim());
+  if (hasMeasurement && (changed || !previousMeasurement || (recordRepeat && hasSubmittedMeasurement))) {
     patient.vitalsHistory.unshift({ id: id(), at: new Date().toISOString(), recordedBy, values: { ...nextVitals } });
   }
 }
@@ -734,18 +784,44 @@ async function handleApi(request, response, url) {
       return sendJson(response, 200, staffAccess ? safeApplication(application) : applicantApplication(application));
     }
     const body = await readBody(request);
+    let attachment;
+    if (body.attachment !== undefined) {
+      if (application.submissionType !== 'Antrag') return sendJson(response, 400, { error: 'Anhänge sind nur bei Anträgen verfügbar.' });
+      const validated = validateAttachment(body.attachment);
+      if (validated.error) return sendJson(response, 400, { error: validated.error });
+      const attachments = (application.messages || []).filter((item) => item.attachment).map((item) => item.attachment);
+      if (attachments.length >= 20 || attachments.reduce((sum, item) => sum + item.size, 0) + validated.attachment.size > 5 * 1024 * 1024) {
+        return sendJson(response, 400, { error: 'Das Limit von 20 Dateien bzw. 5 MB pro Antrag ist erreicht.' });
+      }
+      attachment = validated.attachment;
+    }
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if ((!text && !attachment) || text.length > 2000) return sendJson(response, 400, { error: 'Bitte eine Nachricht oder einen Anhang eingeben (Nachricht maximal 2000 Zeichen).' });
     const message = {
       id: id(),
       author: staffAccess ? user.displayName : `${application.firstName} ${application.lastName}`,
       authorType: staffAccess ? 'staff' : 'applicant',
-      text: requiredText(body.text, 'Nachricht', 2000),
+      text,
+      ...(attachment ? { attachment } : {}),
       createdAt: new Date().toISOString(),
     };
     application.messages ||= [];
     application.messages.push(message);
     application.updatedAt = message.createdAt;
     await persist();
-    return sendJson(response, 201, message);
+    return sendJson(response, 201, safeMessages([message])[0]);
+  }
+
+  const attachmentMatch = route.match(/^\/api\/applications\/([^/]+)\/attachments\/([^/]+)$/);
+  if (attachmentMatch && method === 'GET') {
+    const application = store.applications.find((item) => item.id === attachmentMatch[1]);
+    if (!application || application.submissionType !== 'Antrag') return sendJson(response, 404, { error: 'Vorgang nicht gefunden.' });
+    if (!canManageSubmission(user, application) && !applicantHasAccess(application, request)) {
+      return sendJson(response, 401, { error: 'Der Zugangscode ist ungültig oder abgelaufen.' });
+    }
+    const attachment = (application.messages || []).find((message) => message.attachment?.id === attachmentMatch[2])?.attachment;
+    if (!attachment) return sendJson(response, 404, { error: 'Anhang nicht gefunden.' });
+    return sendJson(response, 200, attachment);
   }
 
   if (!user) return sendJson(response, 401, { error: 'Bitte melde dich zuerst an.' });
@@ -871,26 +947,28 @@ async function handleApi(request, response, url) {
     if (!['Eingegangen', 'In Prüfung', 'Gespräch geplant', 'Angenommen', 'Abgelehnt'].includes(body.status)) {
       if (body.status !== undefined) return sendJson(response, 400, { error: 'Ungültiger Bewerbungsstatus.' });
     }
-    if (body.status) application.status = body.status;
-    application.internalNote = typeof body.internalNote === 'string' ? body.internalNote.slice(0, 2000) : application.internalNote;
+    const updatedApplication = { ...application };
+    if (body.status) updatedApplication.status = body.status;
+    updatedApplication.internalNote = typeof body.internalNote === 'string' ? body.internalNote.slice(0, 2000) : application.internalNote;
     const editableFields = { firstName: 80, lastName: 80, discord: 120, email: 160, department: 100, experience: 2000, motivation: 4000, interviewAt: 80 };
     for (const [field, maxLength] of Object.entries(editableFields)) {
-      if (typeof body[field] === 'string') application[field] = body[field].trim().slice(0, maxLength);
+      if (typeof body[field] === 'string') updatedApplication[field] = body[field].trim().slice(0, maxLength);
     }
-    if (!application.firstName || !application.lastName || (application.submissionType !== 'Antrag' && (!application.department || !application.motivation))) {
+    if (!updatedApplication.firstName || !updatedApplication.lastName || (updatedApplication.submissionType !== 'Antrag' && (!updatedApplication.department || !updatedApplication.motivation))) {
       return sendJson(response, 400, { error: 'Vor- und Nachname sowie alle Bewerbungspflichtfelder müssen ausgefüllt sein.' });
     }
-    if (application.submissionType !== 'Antrag' && ![...departments, 'Luftrettung', 'Rettungsdienst'].includes(application.department)) {
+    if (updatedApplication.submissionType !== 'Antrag' && ![...departments, 'Luftrettung', 'Rettungsdienst'].includes(updatedApplication.department)) {
       return sendJson(response, 400, { error: 'Ungültiger gewünschter Bereich.' });
     }
-    application.updatedAt = new Date().toISOString();
+    updatedApplication.updatedAt = new Date().toISOString();
+    Object.assign(application, updatedApplication);
     await persist();
     return sendJson(response, 200, safeApplication(application));
   }
 
   if (route === '/api/patients' && method === 'GET') {
     if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
-    return sendJson(response, 200, store.patients);
+    return sendJson(response, 200, store.patients.map(safePatient));
   }
 
   if (route === '/api/patients' && method === 'POST') {
@@ -954,19 +1032,41 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, store.users.filter((account) => account.role === 'klinik').map(publicUser));
   }
 
-  const documentsRoute = route.match(/^\/api\/patients\/([^/]+)\/documents(?:\/([^/]+)(?:\/(approve))?)?$/);
+  const documentsRoute = route.match(/^\/api\/patients\/([^/]+)\/documents(?:\/([^/]+)(?:\/(approve|file))?)?$/);
   if (documentsRoute) {
     if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     const patient = store.patients.find((item) => item.id === documentsRoute[1]);
     if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
     patient.documents ||= [];
-    if (method === 'GET' && !documentsRoute[2]) return sendJson(response, 200, patient.documents);
+    if (method === 'GET' && !documentsRoute[2]) return sendJson(response, 200, patient.documents.map(safeDocument));
     if (method === 'POST' && !documentsRoute[2]) {
       const body = await readBody(request);
-      if (!['Arztbrief', 'OP-Bericht'].includes(body.type)) return sendJson(response, 400, { error: 'Unbekannter Dokumenttyp.' });
+      if (!['Arztbrief', 'OP-Bericht', 'Upload'].includes(body.type)) return sendJson(response, 400, { error: 'Unbekannter Dokumenttyp.' });
       const now = new Date().toISOString();
+      if (body.type === 'Upload') {
+        const validated = validateAttachment(body.attachment);
+        if (validated.error) return sendJson(response, 400, { error: validated.error });
+        const attachments = patient.documents.filter((item) => item.attachment).map((item) => item.attachment);
+        if (attachments.length >= 20 || attachments.reduce((sum, item) => sum + item.size, 0) + validated.attachment.size > 5 * 1024 * 1024) {
+          return sendJson(response, 400, { error: 'Das Limit von 20 Dateien bzw. 5 MB pro Patientenakte ist erreicht.' });
+        }
+        const document = {
+          id: id(), type: 'Upload', title: validated.attachment.name, recipient: 'Patientenakte',
+          status: 'Hochgeladen', attachment: validated.attachment,
+          createdByUserId: user.id, createdByName: user.displayName, createdAt: now, updatedAt: now,
+        };
+        patient.documents.unshift(document);
+        patient.events ||= [];
+        patient.events.unshift({ type: 'Dokument hochgeladen', text: document.title, at: now });
+        await persist();
+        return sendJson(response, 201, { document: safeDocument(document), patient: safePatient(patient) });
+      }
       if (body.type === 'OP-Bericht') {
         if (!requiredText(body.title, 'OP-Bezeichnung', 160)) return sendJson(response, 400, { error: 'Bitte die OP-Bezeichnung angeben.' });
+        const surgery = body.surgeryId ? patient.surgeries?.find((item) => item.id === body.surgeryId) : null;
+        if (body.completeSurgery === true && !canManageSurgeries(user)) return sendJson(response, 403, { error: 'Nur chirurgische Fachrichtungen dürfen OP-Planungen annehmen oder bearbeiten.' });
+        if (body.completeSurgery === true && !surgery) return sendJson(response, 404, { error: 'OP-Eintrag nicht gefunden.' });
+        const completionDocumentation = body.completeSurgery === true ? requiredText(body.treatment, 'OP-Dokumentation', 4000) : '';
         const treatingDoctor = user.role === 'klinik'
           ? user
           : store.users.find((account) => account.role === 'klinik');
@@ -992,14 +1092,17 @@ async function handleApi(request, response, url) {
           createdAt: now, updatedAt: now,
         };
         patient.documents.unshift(document);
+        if (body.completeSurgery === true) {
+          surgery.completedAt = now;
+          surgery.completedByUserId = user.id;
+          surgery.completedByName = user.displayName;
+          patient.events.unshift({ type: 'OP abgeschlossen', text: `${surgery.procedure} · ${user.displayName}`, at: now });
+        }
         patient.events.unshift({ type: 'OP-Bericht erstellt', text: `${document.title} · ${document.surgeon}`, at: now });
-        if (document.surgeryId) {
-          const surgery = patient.surgeries?.find((item) => item.id === document.surgeryId);
-          if (surgery) {
-            surgery.status = 'Dokumentiert';
-            surgery.documentation = document.treatment;
-            surgery.completedAt ||= document.performedAt;
-          }
+        if (surgery) {
+          surgery.status = 'Dokumentiert';
+          surgery.documentation = body.completeSurgery === true ? completionDocumentation : document.treatment;
+          surgery.completedAt ||= document.performedAt;
         }
         await persist();
         await notifyDiscord(
@@ -1035,23 +1138,29 @@ async function handleApi(request, response, url) {
     }
     const document = patient.documents.find((item) => item.id === documentsRoute[2]);
     if (!document) return sendJson(response, 404, { error: 'Dokument nicht gefunden.' });
+    if (method === 'GET' && documentsRoute[3] === 'file') {
+      if (!document.attachment) return sendJson(response, 404, { error: 'Datei nicht gefunden.' });
+      return sendJson(response, 200, document.attachment);
+    }
     if (method === 'PATCH' && !documentsRoute[3]) {
       if (document.status !== 'Entwurf' || document.archivedAt) return sendJson(response, 409, { error: 'Nur aktive Entwürfe können bearbeitet werden.' });
       if (user.id !== document.createdByUserId && user.id !== document.treatingDoctorUserId) return sendJson(response, 403, { error: 'Nur Verfasser oder behandelnder Arzt dürfen diesen Entwurf bearbeiten.' });
       const body = await readBody(request);
+      const updatedDocument = { ...document };
       for (const [field, label, maxLength] of [['title', 'Betreff', 160], ['recipient', 'Empfänger', 160]]) {
-        if (typeof body[field] === 'string') document[field] = requiredText(body[field], label, maxLength);
+        if (typeof body[field] === 'string') updatedDocument[field] = requiredText(body[field], label, maxLength);
       }
       for (const [field, maxLength] of Object.entries({ diagnosis: 3000, findings: 3000, treatment: 5000, course: 5000, recommendations: 4000 })) {
-        if (typeof body[field] === 'string') document[field] = body[field].slice(0, maxLength);
+        if (typeof body[field] === 'string') updatedDocument[field] = body[field].slice(0, maxLength);
       }
       if (body.treatingDoctorUserId) {
         const treatingDoctor = store.users.find((account) => account.id === body.treatingDoctorUserId && account.role === 'klinik');
         if (!treatingDoctor) return sendJson(response, 400, { error: 'Ungültiger behandelnder Arzt.' });
-        document.treatingDoctorUserId = treatingDoctor.id;
-        document.treatingDoctorName = treatingDoctor.displayName;
+        updatedDocument.treatingDoctorUserId = treatingDoctor.id;
+        updatedDocument.treatingDoctorName = treatingDoctor.displayName;
       }
-      document.updatedAt = new Date().toISOString();
+      updatedDocument.updatedAt = new Date().toISOString();
+      Object.assign(document, updatedDocument);
       await persist();
       return sendJson(response, 200, document);
     }
@@ -1090,7 +1199,7 @@ async function handleApi(request, response, url) {
     patient.diagnoses.unshift(diagnosis);
     patient.events.unshift({ type: `${diagnosis.classification} dokumentiert`, text: `${diagnosis.name} · ${diagnosis.justification}`, at: diagnosis.at });
     await persist();
-    return sendJson(response, 201, { patient, diagnosis });
+    return sendJson(response, 201, { patient: safePatient(patient), diagnosis });
   }
 
   const rescueMedicationRoute = route.match(/^\/api\/patients\/([^/]+)\/rescue-medications$/);
@@ -1110,7 +1219,7 @@ async function handleApi(request, response, url) {
     patient.rescueMedications.unshift(medication);
     patient.events.unshift({ type: 'Rettungsdienstmedikament dokumentiert', text: `${medication.name} ${medication.dose}`, at: medication.recordedAt });
     await persist();
-    return sendJson(response, 201, { patient, medication });
+    return sendJson(response, 201, { patient: safePatient(patient), medication });
   }
 
   const patientMatch = route.match(/^\/api\/patients\/([^/]+)(?:\/(actions))?$/);
@@ -1122,11 +1231,15 @@ async function handleApi(request, response, url) {
     const previousDestinationCategory = patientMatch[2] && body.type === 'transfer' ? patient.destinationCategory : '';
     const admissionFromPrearrival = patientMatch[2] && body.type === 'transfer' && patient.status === 'Voranmeldung';
     if (!patientMatch[2]) {
-      for (const field of ['firstName', 'lastName', 'codename', 'dob', 'gender', 'insurance', 'bloodType', 'allergies', 'admissionReason', 'emergencyName', 'emergencyPhone', 'emergencyRelation', 'triageCategory']) {
-        if (typeof body[field] === 'string') patient[field] = body[field].slice(0, 1000);
-      }
       if (body.triageCategory !== undefined && !['', 'SKI', 'SKII', 'SKIII', 'SKIV'].includes(body.triageCategory)) {
         return sendJson(response, 400, { error: 'Ungültige Patientenklasse.' });
+      }
+      const nameFields = ['firstName', 'lastName', 'codename'].map((field) => typeof body[field] === 'string' ? body[field].slice(0, 1000) : patient[field]);
+      if (!nameFields.some((value) => String(value || '').trim())) {
+        return sendJson(response, 400, { error: 'Bitte einen Namen oder einen Decknamen angeben.' });
+      }
+      for (const field of ['firstName', 'lastName', 'codename', 'dob', 'gender', 'insurance', 'bloodType', 'allergies', 'admissionReason', 'emergencyName', 'emergencyPhone', 'emergencyRelation', 'triageCategory']) {
+        if (typeof body[field] === 'string') patient[field] = body[field].slice(0, 1000);
       }
       if (typeof body.dobUnknown === 'boolean') {
         patient.dobUnknown = body.dobUnknown;
@@ -1135,11 +1248,8 @@ async function handleApi(request, response, url) {
       if (body.estimatedAge !== undefined) {
         patient.estimatedAge = body.estimatedAge === null ? null : Math.max(0, Math.min(130, Number.parseInt(body.estimatedAge, 10) || 0));
       }
-      if (!String(patient.firstName || '').trim() && !String(patient.lastName || '').trim() && !String(patient.codename || '').trim()) {
-        return sendJson(response, 400, { error: 'Bitte einen Namen oder einen Decknamen angeben.' });
-      }
       if (body.vitals && typeof body.vitals === 'object') {
-        recordVitals(patient, body.vitals, user.displayName);
+        recordVitals(patient, body.vitals, user.displayName, true);
       }
       if (body.rescueProtocol && typeof body.rescueProtocol === 'object') {
         patient.rescueProtocol ||= {};
@@ -1158,7 +1268,12 @@ async function handleApi(request, response, url) {
           note: String(body.rescueHandoff.note || '').slice(0, 2000),
         };
       }
-      patient.events.unshift({ type: 'Akte aktualisiert', text: `Stammdaten aktualisiert durch ${user.displayName}`, at: new Date().toISOString() });
+      const xabcdeOnly = Object.keys(body).length === 1 && body.rescueProtocol && typeof body.rescueProtocol === 'object';
+      patient.events.unshift({
+        type: xabcdeOnly ? 'xABCDE aktualisiert' : 'Akte aktualisiert',
+        text: `${xabcdeOnly ? 'xABCDE' : 'Stammdaten'} aktualisiert durch ${user.displayName}`,
+        at: new Date().toISOString(),
+      });
     } else {
       const now = new Date().toISOString();
       if (body.type === 'transfer') {
@@ -1204,14 +1319,17 @@ async function handleApi(request, response, url) {
           surgery.startedAt = now;
           patient.events.unshift({ type: 'OP gestartet', text: surgery.procedure, at: now });
         } else if (body.type === 'update-surgery') {
-          surgery.procedure = requiredText(body.procedure, 'Eingriff', 150);
-          surgery.scheduledAt = requiredText(body.scheduledAt, 'OP-Termin', 80);
+          const procedure = requiredText(body.procedure, 'Eingriff', 150);
+          const scheduledAt = requiredText(body.scheduledAt, 'OP-Termin', 80);
+          surgery.procedure = procedure;
+          surgery.scheduledAt = scheduledAt;
           surgery.documentation = String(body.documentation || surgery.documentation || '').slice(0, 4000);
           surgery.updatedAt = now;
           patient.events.unshift({ type: 'OP bearbeitet', text: `${surgery.procedure} · ${user.displayName}`, at: now });
         } else if (body.type === 'complete-surgery') {
+          const documentation = requiredText(body.documentation, 'OP-Dokumentation', 4000);
           surgery.status = 'Abgeschlossen';
-          surgery.documentation = requiredText(body.documentation, 'OP-Dokumentation', 4000);
+          surgery.documentation = documentation;
           surgery.completedAt = now;
           surgery.completedByUserId = user.id;
           surgery.completedByName = user.displayName;
@@ -1220,8 +1338,9 @@ async function handleApi(request, response, url) {
       } else if (body.type === 'document-surgery') {
         const surgery = patient.surgeries.find((item) => item.id === body.surgeryId);
         if (!surgery) return sendJson(response, 404, { error: 'OP-Eintrag nicht gefunden.' });
+        const documentation = requiredText(body.documentation, 'OP-Dokumentation', 4000);
         surgery.status = 'Dokumentiert';
-        surgery.documentation = requiredText(body.documentation, 'OP-Dokumentation', 4000);
+        surgery.documentation = documentation;
         surgery.completedAt = now;
         patient.events.unshift({ type: 'OP dokumentiert', text: surgery.procedure, at: now });
       } else if (body.type === 'discharge') {
@@ -1273,7 +1392,7 @@ async function handleApi(request, response, url) {
         `Geplant für: ${discordText(surgery.scheduledAt)} · Status: ${discordText(surgery.status)}. Eingriffs- und Patientendetails bleiben im geschützten Mitarbeiterportal.`,
       );
     }
-    return sendJson(response, 200, patient);
+    return sendJson(response, 200, safePatient(patient));
   }
 
   if (route === '/api/staff' && method === 'GET') {
@@ -1339,25 +1458,28 @@ async function handleApi(request, response, url) {
     if (body.type === 'Entlassung' && person.status === 'Ausgeschieden') {
       return sendJson(response, 400, { error: 'Diese Person wurde bereits entlassen.' });
     }
+    const updatedPerson = { ...person };
     if (body.type === 'Beförderung' || body.type === 'Ernennung' || body.type === 'Versetzung') {
-      person.role = requiredText(body.role, 'Neue Position', 100);
-      if (body.department) person.department = String(body.department).slice(0, 100);
-      if (!departments.includes(person.department)) return sendJson(response, 400, { error: 'Ungültige Abteilung.' });
-      if (!departmentRoles[person.department]?.includes(person.role)) return sendJson(response, 400, { error: 'Die Position passt nicht zur Abteilung.' });
+      updatedPerson.role = requiredText(body.role, 'Neue Position', 100);
+      if (body.department) updatedPerson.department = String(body.department).slice(0, 100);
+      if (!departments.includes(updatedPerson.department)) return sendJson(response, 400, { error: 'Ungültige Abteilung.' });
+      if (!departmentRoles[updatedPerson.department]?.includes(updatedPerson.role)) return sendJson(response, 400, { error: 'Die Position passt nicht zur Abteilung.' });
       if (body.specialization !== undefined) {
-        if (body.specialization && (!specializationEligibleRoles.includes(person.role) || person.department !== 'Ärztlicher Dienst')) {
+        if (body.specialization && (!specializationEligibleRoles.includes(updatedPerson.role) || updatedPerson.department !== 'Ärztlicher Dienst')) {
           return sendJson(response, 400, { error: 'Eine Fachrichtung ist ab Facharzt im Ärztlichen Dienst möglich.' });
         }
         if (body.specialization && !medicalSpecializations.includes(body.specialization)) return sendJson(response, 400, { error: 'Ungültige Fachrichtung.' });
-        person.specialization = person.department === 'Ärztlicher Dienst' ? String(body.specialization || '') : '';
+        updatedPerson.specialization = updatedPerson.department === 'Ärztlicher Dienst' ? String(body.specialization || '') : '';
       }
       if (body.airRescueRole !== undefined) {
         if (body.airRescueRole && !airRescueRoles.includes(body.airRescueRole)) return sendJson(response, 400, { error: 'Ungültige Zusatzrolle Luftrettung.' });
-        person.airRescueRole = String(body.airRescueRole || '');
+        updatedPerson.airRescueRole = String(body.airRescueRole || '');
       }
     }
-    if (body.type === 'Entlassung') person.status = 'Ausgeschieden';
-    person.actions.unshift({ type: body.type, text: requiredText(body.note, 'Begründung / Vermerk', 2000), at: new Date().toISOString(), by: user.displayName });
+    const note = requiredText(body.note, 'Begründung / Vermerk', 2000);
+    if (body.type === 'Entlassung') updatedPerson.status = 'Ausgeschieden';
+    Object.assign(person, updatedPerson);
+    person.actions.unshift({ type: body.type, text: note, at: new Date().toISOString(), by: user.displayName });
     await persist();
     const staffNotification = {
       Beförderung: ['promotions', 'Mitarbeiterbeförderung'],

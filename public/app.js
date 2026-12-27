@@ -37,6 +37,7 @@ const state = {
   publicTab: 'start',
   publicSubmissionType: 'Bewerbung',
   trackedApplication: null,
+  applicantAccesses: [],
 };
 
 const roleLabels = { admin: 'Klinikleitung', personal: 'Personalverwaltung', klinik: 'Klinikteam' };
@@ -275,6 +276,7 @@ const opReportTemplateCatalog = {
     'Notfallmäßige Kraniotomie', 'Dekompressive Kraniektomie', 'Thoraxdrainagenanlage',
     'Externe Fixateuranlage', 'Notfallmäßige Osteosynthese',
   ],
+  'Sonstige Eingriffe': ['Sonstige Operation'],
 };
 for (const [category, names] of Object.entries(opReportTemplateCatalog)) {
   for (const name of names) {
@@ -450,29 +452,72 @@ function publicApplication() {
 function renderApplicantPortal() {
   const tracked = state.trackedApplication;
   if (!tracked) return '';
-  if (tracked.error) return `<div class="applicant-portal"><strong>Dein Portal konnte nicht geladen werden.</strong><p>${escapeHtml(tracked.error)}</p></div>`;
-  if (!tracked.application) return '<div class="applicant-portal"><strong>Dein geschützter Nachrichtenbereich wird geladen …</strong></div>';
+  const selector = state.applicantAccesses.length > 1 ? `<label class="portal-selector">Vorgang auswählen<select data-applicant-select>${state.applicantAccesses.map((entry) => `<option value="${escapeHtml(entry.id)}" ${entry.id === tracked.id ? 'selected' : ''}>${escapeHtml(entry.label || `Vorgang ${entry.id.slice(0, 8)}`)}</option>`).join('')}</select></label>` : '';
+  if (tracked.error) return `<div class="applicant-portal">${selector}<strong>Dein Portal konnte nicht geladen werden.</strong><p>${escapeHtml(tracked.error)}</p></div>`;
+  if (!tracked.application) return `<div class="applicant-portal">${selector}<strong>Dein geschützter Nachrichtenbereich wird geladen …</strong></div>`;
   const item = tracked.application;
   const interview = item.interviewAt ? ` <span>·</span> Gesprächstermin: ${formatDate(item.interviewAt, true)}` : '';
   const contactTeam = item.submissionType === 'Antrag' ? 'den zuständigen Fachdienst' : 'die Personalverwaltung';
-  return `<section class="applicant-portal"><div class="portal-heading"><div><span class="eyebrow">Dein persönlicher Bereich</span><h3 class="serif">${escapeHtml(item.submissionType === 'Antrag' ? 'Dein Antrag' : 'Deine Bewerbung')}</h3></div><span class="portal-status">${escapeHtml(item.status)}</span></div><p class="portal-summary">${escapeHtml(item.submissionType === 'Antrag' ? item.requestType : item.department)} <span>·</span> Eingereicht am ${formatDate(item.createdAt)}${interview}</p><div class="message-list">${(item.messages || []).length ? item.messages.map((message) => `<article class="message-bubble ${message.authorType === 'applicant' ? 'from-applicant' : ''}"><strong>${escapeHtml(message.author)}</strong><p>${escapeHtml(message.text)}</p><time>${formatDate(message.createdAt, true)}</time></article>`).join('') : `<p class="message-empty">Hier kannst du direkt mit ${contactTeam} schreiben.</p>`}</div><form id="applicant-message-form" class="message-form"><label class="sr-only" for="applicant-message">Nachricht an ${contactTeam}</label><textarea id="applicant-message" name="text" required maxlength="2000" placeholder="Schreibe eine Nachricht …"></textarea><button class="button" type="submit">Senden <span aria-hidden="true">→</span></button></form><p class="portal-footnote">Dein Zugang wird in diesem Browser gespeichert. Nutze denselben Browser, um den Chat fortzusetzen.</p></section>`;
+  const contactTeamDative = item.submissionType === 'Antrag' ? 'dem zuständigen Fachdienst' : 'der Personalverwaltung';
+  return `<section class="applicant-portal">${selector}<div class="portal-heading"><div><span class="eyebrow">Dein persönlicher Bereich</span><h3 class="serif">${escapeHtml(item.submissionType === 'Antrag' ? 'Dein Antrag' : 'Deine Bewerbung')}</h3></div><span class="portal-status">${escapeHtml(item.status)}</span></div><p class="portal-summary">${escapeHtml(item.submissionType === 'Antrag' ? item.requestType : item.department)} <span>·</span> Eingereicht am ${formatDate(item.createdAt)}${interview}</p><div class="message-list">${(item.messages || []).length ? item.messages.map((message) => renderSubmissionMessage(message, item.id, 'applicant')).join('') : `<p class="message-empty">Hier kannst du direkt mit ${contactTeamDative} schreiben.</p>`}</div><form id="applicant-message-form" class="message-form"><label class="sr-only" for="applicant-message">Nachricht an ${contactTeam}</label><textarea id="applicant-message" name="text" ${item.submissionType === 'Antrag' ? '' : 'required'} maxlength="2000" placeholder="Schreibe eine Nachricht …"></textarea>${item.submissionType === 'Antrag' ? attachmentInput('applicant') : ''}<button class="button" type="submit">Senden <span aria-hidden="true">→</span></button></form><p class="portal-footnote">Deine Zugänge werden nur in diesem Browser gespeichert. Bitte keine echten medizinischen oder besonders sensiblen Daten hochladen.</p></section>`;
 }
 
-async function loadApplicantPortal() {
-  const savedAccess = localStorage.getItem('ukf-application-access');
-  if (!savedAccess) return;
-  try {
-    state.trackedApplication = JSON.parse(savedAccess);
-    if (!state.trackedApplication?.id || !state.trackedApplication?.token) {
-      throw new Error('Der gespeicherte Bewerbungszugang ist ungültig.');
-    }
-    const item = await api(`/api/applications/${encodeURIComponent(state.trackedApplication.id)}/messages`, {
-      headers: { Authorization: `Bearer ${state.trackedApplication.token}` },
-    });
-    state.trackedApplication.application = item;
-  } catch (error) {
-    state.trackedApplication.error = error.message;
+function attachmentInput(prefix) {
+  return `<label class="attachment-input" for="${prefix}-attachment">Dokument (PDF, PNG, JPEG; max. 512 KB, 20 Dateien und 5 MB pro Antrag)<input id="${prefix}-attachment" name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"></label>`;
+}
+
+function renderSubmissionMessage(message, applicationId, ownType) {
+  const attachment = message.attachment ? `<button type="button" class="text-button attachment-download" data-download-attachment="${escapeHtml(message.attachment.id)}" data-application-id="${escapeHtml(applicationId)}">${escapeHtml(message.attachment.name)} herunterladen</button>` : '';
+  return `<article class="message-bubble ${message.authorType === ownType ? 'from-applicant' : ''}"><strong>${escapeHtml(message.author)}</strong>${message.text ? `<p>${escapeHtml(message.text)}</p>` : ''}${attachment}<time>${formatDate(message.createdAt, true)}</time></article>`;
+}
+
+function readApplicantAccesses() {
+  const saved = localStorage.getItem('ukf-application-accesses');
+  const entries = saved ? JSON.parse(saved) : [];
+  if (!Array.isArray(entries)) throw new Error('Die gespeicherten Zugänge sind ungültig.');
+  const legacy = localStorage.getItem('ukf-application-access');
+  if (legacy) {
+    const entry = JSON.parse(legacy);
+    if (entry?.id && entry?.token && !entries.some((item) => item.id === entry.id)) entries.push(entry);
   }
+  if (entries.some((entry) => !entry || typeof entry.id !== 'string' || typeof entry.token !== 'string')) throw new Error('Die gespeicherten Zugänge sind ungültig.');
+  return entries.map(({ id, token, label }) => ({ id, token, label }));
+}
+
+async function loadApplicantPortal(selectedId) {
+  let tracked;
+  try {
+    state.applicantAccesses = readApplicantAccesses();
+    if (!state.applicantAccesses.length) return;
+    const selected = state.applicantAccesses.find((entry) => entry.id === selectedId)
+      || state.applicantAccesses.find((entry) => entry.id === localStorage.getItem('ukf-application-selected'))
+      || state.applicantAccesses[state.applicantAccesses.length - 1];
+    localStorage.setItem('ukf-application-selected', selected.id);
+    tracked = { ...selected };
+    state.trackedApplication = tracked;
+    const item = await api(`/api/applications/${encodeURIComponent(tracked.id)}/messages`, {
+      headers: { Authorization: `Bearer ${tracked.token}` },
+    });
+    tracked.application = item;
+    selected.label = `${item.submissionType === 'Antrag' ? item.requestType : 'Bewerbung'} · ${item.id.slice(0, 8)}`;
+    localStorage.setItem('ukf-application-accesses', JSON.stringify(state.applicantAccesses));
+  } catch (error) {
+    if (tracked) tracked.error = error.message;
+    else state.trackedApplication = { error: error.message };
+  }
+}
+
+async function messageData(form, data) {
+  const file = form.elements.attachment?.files[0];
+  delete data.attachment;
+  if (file) {
+    if (!file.size || file.size > 512 * 1024) throw new Error('Die Datei muss zwischen 1 Byte und 512 KB groß sein.');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+    data.attachment = { name: file.name, data: btoa(binary) };
+  }
+  return data;
 }
 
 function loginPage(setupNeeded = false) {
@@ -978,7 +1023,12 @@ function rescueProtocolMarkup(patient) {
   const handoff = patient.rescueHandoff?.enabled
     ? `<h4>Rettungsdienstübergabe</h4><div class="record-grid"><div class="info-cell"><small>Rettungsmittel</small><strong>${escapeHtml(patient.rescueHandoff.unit || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Übergabende Person</small><strong>${escapeHtml(patient.rescueHandoff.team || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Übergabezeit</small><strong>${escapeHtml(formatDate(patient.rescueHandoff.arrival, true))}</strong></div><div class="info-cell"><small>Einsatzgrund</small><strong>${escapeHtml(patient.rescueHandoff.incident || 'Nicht angegeben')}</strong></div><div class="info-cell full"><small>Maßnahmen</small><strong>${escapeHtml(patient.rescueHandoff.interventions || 'Nicht angegeben')}</strong></div><div class="info-cell full"><small>Übergabenotiz</small><strong>${escapeHtml(patient.rescueHandoff.note || 'Nicht angegeben')}</strong></div></div>`
     : '<div class="hint">Keine Rettungsdienstübergabe angehängt.</div>';
-  return `<div class="rescue-protocol"><div class="abcde-list">${assessment}</div>${!hasAssessment ? '<div class="hint">xABCDE noch nicht dokumentiert.</div>' : ''}${handoff}<h4>Gegebene Medikamente</h4><div class="history-list">${medications}</div><div class="modal-actions"><button class="button small secondary" type="button" data-action="add-rescue-medication">Medikament dokumentieren</button><button class="button small secondary" type="button" data-action="download-rescue-protocol">Protokoll herunterladen</button></div></div>`;
+  return `<div class="rescue-protocol"><div class="abcde-list">${assessment}</div>${!hasAssessment ? '<div class="hint">xABCDE noch nicht dokumentiert.</div>' : ''}<div><button class="button small secondary" type="button" data-action="edit-xabcde">xABCDE bearbeiten</button></div>${handoff}<h4>Gegebene Medikamente</h4><div class="history-list">${medications}</div><div class="modal-actions"><button class="button small secondary" type="button" data-action="add-rescue-medication">Medikament dokumentieren</button><button class="button small secondary" type="button" data-action="download-rescue-protocol">Protokoll herunterladen</button></div></div>`;
+}
+
+function xABCDEEditForm(patient) {
+  const fields = ['x', 'a', 'b', 'c', 'd', 'e'].map((section) => xABCDESectionMarkup(section, `rescue${section.toUpperCase()}`, patient.rescueProtocol?.[section])).join('');
+  modal('xABCDE bearbeiten', `<form id="xabcde-edit-form" class="form-grid">${fields}<div class="modal-actions"><button class="button" type="submit">xABCDE speichern</button><button class="button secondary" type="button" data-action="patient-detail">Zurück zur Akte</button></div></form>`, false, 'Patientenakte');
 }
 
 function rescueMedicationForm() {
@@ -1028,27 +1078,28 @@ function patientDetail(patient) {
   const vitalTrend = vitalsHistoryMarkup(patient);
   const documents = patientDocumentsMarkup(patient);
   const diagnoses = (patient.diagnoses || []).map((diagnosis) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(diagnosis.classification)} · ${escapeHtml(diagnosis.name)}</strong><span>${escapeHtml(diagnosis.justification)}</span><small>${escapeHtml(diagnosis.status || '')} · ${escapeHtml(diagnosis.by || '')} · ${formatDate(diagnosis.at, true)}</small></div></div>`).join('') || '<div class="hint">Noch keine Diagnosen dokumentiert.</div>';
-  const consults = (patient.consults || []).map((consult) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(consult.specialty)} · ${escapeHtml(consult.status)}</strong><span>${escapeHtml(consult.reason)}</span><small>${formatDate(consult.at, true)}</small></div></div>`).join('') || '<div class="hint">Noch keine Konsile angefragt.</div>';
+  const consults = (patient.consults || []).map((consult) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(consult.specialty)} · ${escapeHtml(consult.status)}</strong><span>${escapeHtml(consult.reason)}</span>${consult.response ? `<span>Ärztliche Rückmeldung: ${escapeHtml(consult.response)}</span>` : ''}<small>${formatDate(consult.at, true)}</small></div></div>`).join('') || '<div class="hint">Noch keine Konsile angefragt.</div>';
   const surgeries = (patient.surgeries || []).map((surgery) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(surgery.procedure)} · ${escapeHtml(surgery.status)}</strong><span>${formatDate(surgery.scheduledAt, true)}${surgery.assignedName ? ` · Zuständig: ${escapeHtml(surgery.assignedName)}` : ''}${surgery.documentation ? ` · ${escapeHtml(surgery.documentation)}` : ''}</span></div></div>`).join('') || '<div class="hint">Noch keine Eingriffe geplant.</div>';
-  const editHandoff = patient.rescueHandoff?.enabled ? 'checked' : '';
   const editCodename = patient.codename ? 'checked' : '';
   const editDobUnknown = patient.dobUnknown ? 'checked' : '';
-  const editForm = `<form id="patient-edit-form" class="inline-form">${formSection('Stammdaten', `${field('Vorname', 'firstName', { value: patient.firstName })}${field('Nachname', 'lastName', { value: patient.lastName })}<div class="field full"><label class="check-label"><input type="checkbox" name="codenameUse" value="true" ${editCodename}> Deckname verwenden</label></div><input type="hidden" name="codename" value="${escapeHtml(patient.codename || '')}">${field('Ungefähres Alter in Jahren', 'estimatedAge', { value: patient.estimatedAge || '', type: 'number', min: '0', step: '1', full: true })}<div class="field full"><label class="check-label"><input type="checkbox" name="dobUnknown" value="true" ${editDobUnknown}> Geburtsdatum unbekannt</label></div>${field('Geburtsdatum', 'dob', { value: patient.dob, type: 'date' })}${field('Geschlecht', 'gender', { value: patient.gender, choices: ['Weiblich', 'Männlich', 'Divers', 'Keine Angabe'] })}${field('Patientenklasse', 'triageCategory', { value: patient.triageCategory || '', choices: ['SKI', 'SKII', 'SKIII', 'SKIV'] })}`)}${formSection('Medizinische Angaben', `${field('Versicherung', 'insurance', { value: patient.insurance })}${field('Blutgruppe', 'bloodType', { value: patient.bloodType, choices: ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', '0+', '0-', 'Unbekannt'] })}${field('Allergien / Unverträglichkeiten', 'allergies', { value: patient.allergies, full: true, placeholder: 'Keine bekannt oder Details eintragen' })}`)}${formSection('Notfallkontakte und Angehörige', `${field('Kontaktperson', 'emergencyName', { value: patient.emergencyName })}${field('Beziehung', 'emergencyRelation', { value: patient.emergencyRelation })}${field('Telefon', 'emergencyPhone', { value: patient.emergencyPhone, type: 'tel' })}`)}${formSection('Vitalwerte erfassen', `${field('Blutdruck', 'bloodPressure', { value: patient.vitals?.bloodPressure, placeholder: '120/80 mmHg' })}${field('Puls', 'pulse', { value: patient.vitals?.pulse, placeholder: 'Schläge/min' })}${field('Temperatur', 'temperature', { value: patient.vitals?.temperature, placeholder: '°C' })}${field('Sauerstoffsättigung', 'oxygen', { value: patient.vitals?.oxygen, placeholder: '%' })}${field('Blutzucker', 'bloodGlucose', { value: patient.vitals?.bloodGlucose, placeholder: 'mg/dL' })}${field('ETCO₂', 'etco2', { value: patient.vitals?.etco2, placeholder: 'mmHg' })}${field('Atemfrequenz', 'respiratoryRate', { value: patient.vitals?.respiratoryRate, placeholder: 'Atemzüge/min' })}`)}${formSection('Rettungsdienstprotokoll · xABCDE', `${field('X · kritische Blutung', 'rescueX', { value: patient.rescueProtocol?.x, type: 'textarea' })}${field('A · Atemweg', 'rescueA', { value: patient.rescueProtocol?.a, type: 'textarea' })}${field('B · Atmung', 'rescueB', { value: patient.rescueProtocol?.b, type: 'textarea' })}${field('C · Kreislauf', 'rescueC', { value: patient.rescueProtocol?.c, type: 'textarea' })}${field('D · Neurologie', 'rescueD', { value: patient.rescueProtocol?.d, type: 'textarea' })}${field('E · Umgebung / Untersuchung', 'rescueE', { value: patient.rescueProtocol?.e, type: 'textarea' })}`)}<button class="button small" type="submit">Akte speichern</button></form>`;
+  const editForm = `<form id="patient-edit-form" class="inline-form">${formSection('Stammdaten', `${field('Vorname', 'firstName', { value: patient.firstName })}${field('Nachname', 'lastName', { value: patient.lastName })}<div class="field full"><label class="check-label"><input type="checkbox" name="codenameUse" value="true" ${editCodename}> Deckname verwenden</label></div><input type="hidden" name="codename" value="${escapeHtml(patient.codename || '')}">${field('Ungefähres Alter in Jahren', 'estimatedAge', { value: patient.estimatedAge || '', type: 'number', min: '0', step: '1', full: true })}<div class="field full"><label class="check-label"><input type="checkbox" name="dobUnknown" value="true" ${editDobUnknown}> Geburtsdatum unbekannt</label></div>${field('Geburtsdatum', 'dob', { value: patient.dob, type: 'date' })}${field('Geschlecht', 'gender', { value: patient.gender, choices: ['Weiblich', 'Männlich', 'Divers', 'Keine Angabe'] })}${field('Patientenklasse', 'triageCategory', { value: patient.triageCategory || '', choices: ['SKI', 'SKII', 'SKIII', 'SKIV'] })}`)}${formSection('Medizinische Angaben', `${field('Versicherung', 'insurance', { value: patient.insurance })}${field('Blutgruppe', 'bloodType', { value: patient.bloodType, choices: ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', '0+', '0-', 'Unbekannt'] })}${field('Allergien / Unverträglichkeiten', 'allergies', { value: patient.allergies, full: true, placeholder: 'Keine bekannt oder Details eintragen' })}`)}${formSection('Notfallkontakte und Angehörige', `${field('Kontaktperson', 'emergencyName', { value: patient.emergencyName })}${field('Beziehung', 'emergencyRelation', { value: patient.emergencyRelation })}${field('Telefon', 'emergencyPhone', { value: patient.emergencyPhone, type: 'tel' })}`)}<button class="button small" type="submit">Akte speichern</button></form>`;
   const location = [patient.station, patient.floor, patient.bed].filter(Boolean).join(' · ');
   const admissionContext = patient.admissionReason ? `<div class="admission-reason">${escapeHtml(patient.admissionReason)}</div>` : '<div class="hint">Kein Aufnahmegrund dokumentiert.</div>';
   const content = `<div class="record-grid"><div class="info-cell"><small>Aufenthalt</small><strong>${escapeHtml(location)}</strong></div><div class="info-cell"><small>Status</small><strong>${escapeHtml(patient.status)}${patient.dischargedAt ? ` · ${formatDate(patient.dischargedAt)}` : ''}</strong></div></div>${triageBanner}${allergy}<h3 class="section-title">Aufnahmegrund</h3>${admissionContext}<h3 class="section-title">Diagnosen und Verdachtsdiagnosen</h3><div class="history-list">${diagnoses}</div><button class="button small secondary" type="button" data-action="add-diagnosis">Diagnose dokumentieren</button><h3 class="section-title">Vitalwerte</h3>${medicalItems}<button class="button small secondary" type="button" data-action="add-vitals">Neue Vitalmessung erfassen</button><h3 class="section-title">Vitalverlauf</h3>${vitalTrend}<h3 class="section-title">Notfallkontakte und Angehörige</h3><div class="record-grid"><div class="info-cell"><small>Kontaktperson</small><strong>${escapeHtml(patient.emergencyName || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Beziehung und Telefon</small><strong>${escapeHtml([patient.emergencyRelation, patient.emergencyPhone].filter(Boolean).join(' · ') || 'Nicht angegeben')}</strong></div></div><div class="modal-actions">${patient.status === 'Stationär' ? `<button class="button small" type="button" data-patient-action="transfer">Verlegen</button><button class="button small secondary" type="button" data-patient-action="consult">Konsil anfragen</button><button class="button small secondary" type="button" data-patient-action="surgery">OP planen</button><button class="button small danger" type="button" data-patient-action="discharge">Entlassen</button>` : ''}<button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div><h3 class="section-title">Akte bearbeiten</h3>${editForm}<h3 class="section-title">Konsile</h3><div class="history-list">${consults}</div><h3 class="section-title">Operationen</h3><div class="history-list">${surgeries}</div><h3 class="section-title">Dokumente</h3>${documents}<h3 class="section-title">Akte · Verlauf</h3><div class="history-list">${events.map((event) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(event.type)}</strong><span>${escapeHtml(event.text)}</span><small>${formatDate(event.at, true)}</small></div></div>`).join('')}</div>`;
-  const rescueSection = `<h3 class="section-title">Rettungsdienstprotokoll · xABCDE</h3>${rescueProtocolMarkup(patient)}`;
+  const rescueSection = `<h3 class="section-title">xABCDE</h3>${rescueProtocolMarkup(patient)}`;
   const prearrivalNotice = patient.prearrivalId
     ? `<div class="notice-strip">Aus Rettungsdienst-Voranmeldung erstellt.${patient.status === 'Voranmeldung' ? ' Bettzuweisung steht aus.' : ''} <button class="table-action" type="button" data-prearrival-detail="${escapeHtml(patient.prearrivalId)}">Voranmeldung öffnen →</button></div><div class="record-grid"><div class="info-cell"><small>Gemeldete Diagnose</small><strong>${escapeHtml(patient.prearrivalDiagnosis || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Gemeldete Medikamente</small><strong>${escapeHtml(patient.prearrivalMedications || 'Nicht angegeben')}</strong></div></div>`
     : '';
   const assignment = patient.status === 'Voranmeldung'
     ? '<div class="modal-actions"><button class="button small" type="button" data-patient-action="transfer">Bett zuweisen und aufnehmen</button></div>'
     : '';
-  const contentWithRescue = `${prearrivalNotice}${assignment}${content.replace('<h3 class="section-title">Notfallkontakte und Angehörige</h3>', `${rescueSection}<h3 class="section-title">Notfallkontakte und Angehörige</h3>`)}`;
+  const contentWithRescue = `${prearrivalNotice}${assignment}${content
+    .replace('<div class="modal-actions">', '<h3 class="section-title">Versorgungsaktionen</h3><div class="modal-actions">')
+    .replace('<h3 class="section-title">Notfallkontakte und Angehörige</h3>', `${rescueSection}<h3 class="section-title">Notfallkontakte und Angehörige</h3>`)}`;
   const patientSections = contentWithRescue.split(/(?=<h3 class="section-title">)/);
   const patientTabs = [
     { id: 'uebersicht', label: 'Übersicht', sections: ['Aufnahmegrund', 'Diagnosen und Verdachtsdiagnosen'] },
-    { id: 'versorgung', label: 'Versorgung', sections: ['Vitalwerte', 'Vitalverlauf', 'Rettungsdienstprotokoll · xABCDE'] },
+    { id: 'versorgung', label: 'Versorgung', sections: ['Vitalwerte', 'Vitalverlauf', 'xABCDE', 'Versorgungsaktionen'] },
     { id: 'kontakte', label: 'Kontakte', sections: ['Notfallkontakte und Angehörige'] },
     { id: 'bearbeiten', label: 'Akte bearbeiten', sections: ['Akte bearbeiten'] },
     { id: 'verlauf', label: 'Verlauf & Dokumente', sections: ['Konsile', 'Operationen', 'Dokumente', 'Akte · Verlauf'] },
@@ -1069,8 +1120,8 @@ function vitalChart(patient, metric) {
     const readings = metric.key === 'bloodPressure'
       ? raw.split('/').map((value) => Number.parseFloat(value.trim())).filter(Number.isFinite).slice(0, 2)
       : [Number.parseFloat(raw)].filter(Number.isFinite);
-    return { at: item.at, readings };
-  }).filter((point) => point.readings.length).sort((left, right) => new Date(left.at) - new Date(right.at)).slice(-12);
+    return { at: item.at, time: item.at ? new Date(item.at).getTime() : NaN, readings };
+  }).filter((point) => point.readings.length).sort((left, right) => (Number.isFinite(left.time) ? left.time : Infinity) - (Number.isFinite(right.time) ? right.time : Infinity)).slice(-12);
   const seriesCount = metric.key === 'bloodPressure' ? 2 : 1;
   if (!points.length) return `<article class="vital-chart"><header><strong>${metric.label}</strong><small>${metric.unit}</small></header><div class="empty-chart">Noch keine Messwerte</div></article>`;
   const allValues = points.flatMap((point) => point.readings);
@@ -1079,8 +1130,22 @@ function vitalChart(patient, metric) {
   const padding = Math.max((maximum - minimum) * 0.16, metric.key === 'temperature' ? 0.2 : 1);
   const low = minimum - padding;
   const high = maximum + padding;
-  const pointX = (index) => 28 + index * (304 / Math.max(points.length - 1, 1));
-  const pointY = (value) => 80 - ((value - low) / (high - low)) * 58;
+  const validTimes = points.every((point) => Number.isFinite(point.time));
+  const firstTime = points[0].time;
+  const lastTime = points.at(-1).time;
+  const timeSpan = lastTime - firstTime;
+  const pointX = (index) => {
+    if (points.length === 1 || (validTimes && timeSpan === 0)) return 48;
+    return 48 + (validTimes ? (points[index].time - firstTime) / timeSpan : index / (points.length - 1)) * 286;
+  };
+  const pointY = (value) => 100 - ((value - low) / (high - low)) * 80;
+  const decimals = Math.max(2, Math.min(6, Math.ceil(-Math.log10((high - low) / 4)) + 2));
+  const numberFormat = new Intl.NumberFormat('de-DE', { maximumFractionDigits: decimals });
+  const grid = Array.from({ length: 5 }, (_, index) => {
+    const y = 20 + index * 20;
+    const value = high - index * (high - low) / 4;
+    return `<path class="chart-gridline" d="M 48 ${y} H 334"></path><text class="chart-axis" x="42" y="${y}" text-anchor="end" dominant-baseline="middle">${escapeHtml(numberFormat.format(value))}</text>`;
+  }).join('');
   const series = Array.from({ length: seriesCount }, (_, seriesIndex) => {
     const values = points.map((point, index) => ({ x: pointX(index), y: pointY(point.readings[seriesIndex]), at: point.at, value: point.readings[seriesIndex] })).filter((point) => Number.isFinite(point.y));
     if (!values.length) return '';
@@ -1089,7 +1154,19 @@ function vitalChart(patient, metric) {
     return `<path class="chart-line" d="${path}" stroke="${color}"></path>${values.map((point) => `<circle cx="${point.x}" cy="${point.y.toFixed(1)}" r="3.5" fill="${color}"><title>${escapeHtml(formatDate(point.at, true))} · ${point.value} ${metric.unit}</title></circle>`).join('')}`;
   }).join('');
   const legend = metric.key === 'bloodPressure' ? '<span><i class="chart-systolic"></i>Systolisch</span><span><i class="chart-diastolic"></i>Diastolisch</span>' : '';
-  return `<article class="vital-chart"><header><strong>${metric.label}</strong><small>${metric.unit}</small></header><svg viewBox="0 0 360 112" role="img" aria-label="${metric.label} Verlauf mit ${points.length} Messpunkten"><path class="chart-gridline" d="M 24 22 H 340 M 24 51 H 340 M 24 80 H 340"></path>${series}<text class="chart-date" x="24" y="103">${escapeHtml(formatDate(points[0].at))}</text><text class="chart-date" x="340" y="103" text-anchor="end">${escapeHtml(formatDate(points.at(-1).at))}</text></svg>${legend ? `<div class="chart-legend">${legend}</div>` : ''}</article>`;
+  const timeFormat = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit', ...(validTimes && timeSpan > 0 && timeSpan < 60_000 ? { second: '2-digit' } : {}), hour12: false });
+  const dateFormat = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+  const ticks = validTimes
+    ? (timeSpan > 0 ? [0, 0.5, 1].map((fraction) => ({ x: 48 + fraction * 286, time: firstTime + fraction * timeSpan })) : [{ x: 48, time: firstTime }])
+    : [...new Set([0, Math.floor((points.length - 1) / 2), points.length - 1])].map((index) => ({ x: pointX(index), time: points[index].time }));
+  const timeLabels = ticks.map((tick, index) => {
+    const anchor = index === 0 ? 'start' : index === ticks.length - 1 ? 'end' : 'middle';
+    const time = Number.isFinite(tick.time) ? timeFormat.format(new Date(tick.time)) : 'Zeit unbekannt';
+    const date = Number.isFinite(tick.time) ? dateFormat.format(new Date(tick.time)) : '';
+    return `<text class="chart-axis" x="${tick.x}" y="118" text-anchor="${anchor}">${escapeHtml(time)}<tspan x="${tick.x}" dy="12">${escapeHtml(date)}</tspan></text>`;
+  }).join('');
+  const timeWarning = validTimes ? '' : '<div class="chart-warning">Mindestens eine Messzeit ist ungültig; die Zeitabstände sind nicht maßstabsgetreu.</div>';
+  return `<article class="vital-chart"><header><strong>${metric.label}</strong><small>${metric.unit}</small></header><svg viewBox="0 0 360 140" role="img" aria-label="${metric.label} Verlauf mit ${points.length} Messpunkten">${grid}${series}${timeLabels}</svg>${timeWarning}${legend ? `<div class="chart-legend">${legend}</div>` : ''}</article>`;
 }
 
 function vitalsHistoryMarkup(patient) {
@@ -1107,7 +1184,7 @@ function vitalsHistoryMarkup(patient) {
 
 function patientDocumentsMarkup(patient) {
   const documents = patient.documents || [];
-  const actions = `<div class="modal-actions" style="margin-bottom:12px"><button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div>`;
+  const actions = `<div class="modal-actions" style="margin-bottom:12px"><button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div><form id="patient-document-upload-form" class="patient-document-upload"><label class="attachment-input" for="patient-document-attachment">Dokument hochladen (PDF, PNG, JPEG; max. 512 KB pro Datei, 20 Dateien und 5 MB pro Patientenakte)<input id="patient-document-attachment" name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" required></label><button class="button small" type="submit">Dokument hochladen</button><small>Bitte keine echten medizinischen oder besonders sensiblen Daten hochladen.</small></form>`;
   if (!documents.length) return `${actions}<div class="hint">Noch keine Dokumente in dieser Patientenakte.</div>`;
   return `${actions}<div class="patient-document-list">${documents.map((document) => {
     const canEdit = document.status === 'Entwurf' && !document.archivedAt && [document.createdByUserId, document.treatingDoctorUserId].includes(state.user.id);
@@ -1117,7 +1194,7 @@ function patientDocumentsMarkup(patient) {
     if (deleteDate) deleteDate.setMonth(deleteDate.getMonth() + 4);
     const retention = document.status === 'Archiviert' ? `<small>Archiviert ${formatDate(document.archivedAt)} · Löschung am ${formatDate(deleteDate)}</small>` : `<small>${document.treatingDoctorName ? `Behandelnd: ${escapeHtml(document.treatingDoctorName)} · ` : ''}Erstellt ${formatDate(document.createdAt, true)}</small>`;
     const statusClass = document.status === 'Entwurf' ? 'doc-draft' : document.status === 'Archiviert' ? 'doc-archived' : 'doc-approved';
-    return `<article class="patient-document"><div class="patient-document-heading"><div><strong>${escapeHtml(document.title)}</strong><small>${escapeHtml(document.recipient || '')}</small></div><span class="badge ${statusClass}">${escapeHtml(document.status)}</span></div>${retention}<div class="document-actions">${canEdit ? `<button class="table-action" type="button" data-edit-document="${document.id}">Entwurf bearbeiten</button>` : ''}${canApprove ? `<button class="table-action" type="button" data-approve-document="${document.id}">Freigeben</button>` : ''}${canPrint ? `<button class="table-action" type="button" data-print-document="${document.id}">PDF drucken</button>` : ''}</div></article>`;
+    return `<article class="patient-document"><div class="patient-document-heading"><div><strong>${escapeHtml(document.title)}</strong><small>${escapeHtml(document.recipient || '')}</small></div><span class="badge ${statusClass}">${escapeHtml(document.status)}</span></div>${retention}<div class="document-actions">${document.attachment ? `<button class="table-action" type="button" data-download-patient-document="${escapeHtml(document.id)}">Datei herunterladen</button>` : ''}${canEdit ? `<button class="table-action" type="button" data-edit-document="${document.id}">Entwurf bearbeiten</button>` : ''}${canApprove ? `<button class="table-action" type="button" data-approve-document="${document.id}">Freigeben</button>` : ''}${canPrint ? `<button class="table-action" type="button" data-print-document="${document.id}">PDF drucken</button>` : ''}</div></article>`;
   }).join('')}</div>`;
 }
 
@@ -1136,10 +1213,9 @@ async function openDocumentForm(patient, document = null) {
 }
 
 function openOpReportForm(patient, surgery = null, completeSurgery = false) {
-  const templateNames = Object.keys(opReportTemplates);
-  const matchingSurgeryTemplate = surgery ? templateNames.find((name) => surgery.procedure.toLowerCase().includes(name.toLowerCase()) || name.toLowerCase().includes(surgery.procedure.toLowerCase())) : null;
-  const initialName = matchingSurgeryTemplate || templateNames.find((name) => name === 'Appendektomie') || templateNames[0];
-  const initial = opReportTemplates[initialName];
+  const templateNames = Object.values(opReportTemplateCatalog).flat();
+  const initialName = surgery ? templateNames.find((name) => name.toLowerCase() === surgery.procedure.trim().toLowerCase()) || '' : '';
+  const initial = opReportTemplates[initialName] || { title: '', diagnosis: '', findings: '', treatment: '', course: '' };
   const initialCategory = Object.keys(opReportTemplateCatalog).find((category) => opReportTemplateCatalog[category].includes(initialName)) || 'Alle Fachbereiche';
   const templatePicker = `<section class="form-section full"><h3>Vorlage auswählen</h3><div class="form-grid op-template-picker"><div class="field"><label for="op-category">Überkategorie</label><select id="op-category" name="opCategory"><option value="Alle Fachbereiche">Alle Fachbereiche</option>${Object.keys(opReportTemplateCatalog).map((category) => `<option ${category === initialCategory ? 'selected' : ''}>${escapeHtml(category)}</option>`).join('')}</select></div><div class="field"><label for="op-template-search">Eingriff suchen</label><input id="op-template-search" name="templateSearch" type="search" placeholder="z. B. Osteosynthese" autocomplete="off"></div><div class="field full"><label for="field-template">Vorlage / Eingriff *</label><select id="field-template" name="template" required>${opTemplateOptionsMarkup(initialCategory, '', initialName)}</select></div></div></section>`;
   const fields = `${templatePicker}${field('OP-Bezeichnung', 'title', { required: true, value: surgery?.procedure || initial.title })}${field('Datum und Uhrzeit', 'performedAt', { type: 'datetime-local', value: toLocalDateTime(surgery?.completedAt || surgery?.scheduledAt) })}${field('Operateur/-in', 'surgeon', { value: state.user.displayName })}${field('Assistenz', 'assistant')}${field('Anästhesie', 'anesthesia', { choices: ['Allgemeinanästhesie', 'Spinalanästhesie', 'Lokalanästhesie', 'Regionalanästhesie', 'Keine Angabe'] })}${field('Diagnose / Indikation', 'diagnosis', { value: initial.diagnosis, required: true, type: 'textarea', full: true })}${field('Operationsbefund', 'findings', { value: initial.findings, type: 'textarea', full: true })}${field('Durchführung', 'treatment', { value: initial.treatment, required: true, type: 'textarea', full: true })}${field('Verlauf / Nachsorge', 'course', { value: initial.course, type: 'textarea', full: true })}`;
@@ -1164,7 +1240,7 @@ function opTemplateOptionsMarkup(category = 'Alle Fachbereiche', query = '', sel
     if (!filteredNames.length) return '';
     return `<optgroup label="${escapeHtml(catalogCategory)}">${filteredNames.map((name) => `<option value="${escapeHtml(name)}" ${name === selected ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}</optgroup>`;
   }).filter(Boolean).join('');
-  if (groups) return groups;
+  if (groups) return `<option value="">Bitte Vorlage auswählen</option>${groups}`;
   return '<option value="">Keine passenden Vorlagen gefunden</option>';
 }
 
@@ -1175,10 +1251,6 @@ function updateOpTemplateOptions(form) {
   const previous = templateSelect?.value || '';
   if (!templateSelect) return;
   templateSelect.innerHTML = opTemplateOptionsMarkup(category, query, previous);
-  if (!templateSelect.value) {
-    templateSelect.selectedIndex = 0;
-  }
-  templateSelect.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 function printPatientDocument(patient, document) {
@@ -1321,7 +1393,7 @@ function applicationDetail(item) {
     : `${field('Gewünschter Bereich', 'department', { value: item.department, required: true, choices: [...departments, 'Luftrettung', 'Rettungsdienst'] })}${field('Erfahrung und Qualifikationen', 'experience', { type: 'textarea', value: item.experience, full: true })}${field('Motivation', 'motivation', { type: 'textarea', value: item.motivation, required: true, full: true })}`;
   const form = `<form id="application-note-form" class="form-grid" data-application-id="${item.id}" data-submission-type="${isRequest ? 'Antrag' : 'Bewerbung'}">${field('Vorname', 'firstName', { value: item.firstName, required: true })}${field('Nachname', 'lastName', { value: item.lastName, required: true })}${field('Discord-Name', 'discord', { value: item.discord })}${details}${field('Status', 'status', { value: item.status, choices: statuses })}${appointmentField}${field('Interne Notiz', 'internalNote', { type: 'textarea', value: item.internalNote, full: true })}<div class="form-actions"><span class="hint">Eingang: ${formatDate(item.createdAt, true)}</span><button class="button" type="submit">Vorgang speichern</button></div></form>`;
   const recipientLabel = isRequest ? 'antragstellende Person' : 'Bewerber:in';
-  const messages = `<section class="staff-messages"><div class="eyebrow">Direkter Austausch</div><h3 class="serif">Nachrichten</h3><div class="message-list">${(item.messages || []).length ? item.messages.map((message) => `<article class="message-bubble ${message.authorType === 'staff' ? 'from-applicant' : ''}"><strong>${escapeHtml(message.author)}</strong><p>${escapeHtml(message.text)}</p><time>${formatDate(message.createdAt, true)}</time></article>`).join('') : '<p class="message-empty">Noch keine Nachrichten. Hier kannst du direkt antworten.</p>'}</div><form id="staff-application-message-form" class="message-form" data-application-id="${item.id}"><label class="sr-only" for="staff-application-message">Nachricht an ${recipientLabel}</label><textarea id="staff-application-message" name="text" required maxlength="2000" placeholder="Nachricht an ${recipientLabel} …"></textarea><button class="button" type="submit">Nachricht senden <span aria-hidden="true">→</span></button></form></section>`;
+  const messages = `<section class="staff-messages"><div class="eyebrow">Direkter Austausch</div><h3 class="serif">Nachrichten</h3><div class="message-list">${(item.messages || []).length ? item.messages.map((message) => renderSubmissionMessage(message, item.id, 'staff')).join('') : '<p class="message-empty">Noch keine Nachrichten. Hier kannst du direkt antworten.</p>'}</div><form id="staff-application-message-form" class="message-form" data-application-id="${item.id}"><label class="sr-only" for="staff-application-message">Nachricht an ${recipientLabel}</label><textarea id="staff-application-message" name="text" ${isRequest ? '' : 'required'} maxlength="2000" placeholder="Nachricht an ${recipientLabel} …"></textarea>${isRequest ? attachmentInput('staff') : ''}<button class="button" type="submit">Nachricht senden <span aria-hidden="true">→</span></button></form></section>`;
   const reference = `<div class="record-grid"><div class="info-cell"><small>Vorgangs-ID</small><strong>${escapeHtml(submissionReference(item))}</strong></div></div>`;
   modal(`${escapeHtml(item.firstName)} ${escapeHtml(item.lastName)}`, `${reference}${form}${messages}`, false, isRequest ? 'Antragseingang' : 'Bewerbungsakte');
 }
@@ -1338,13 +1410,15 @@ function formData(form) {
 async function submitForm(form) {
   const data = formData(form);
   if (form.id === 'application-form') {
+    const accesses = readApplicantAccesses();
     const response = await api('/api/applications', { method: 'POST', body: data });
-    state.trackedApplication = { id: response.id, token: response.accessToken };
-    localStorage.setItem('ukf-application-access', JSON.stringify(state.trackedApplication));
+    accesses.push({ id: response.id, token: response.accessToken, label: `${data.submissionType === 'Antrag' ? data.requestType : 'Bewerbung'} · ${response.id.slice(0, 8)}` });
+    localStorage.setItem('ukf-application-accesses', JSON.stringify(accesses));
+    localStorage.setItem('ukf-application-selected', response.id);
     form.reset();
     form.elements.submissionType.value = state.publicSubmissionType;
     document.querySelector('#application-result').innerHTML = `<div class="success-panel"><strong>${data.submissionType === 'Antrag' ? 'Antrag eingegangen' : 'Bewerbung eingegangen'}</strong>${escapeHtml(response.message)} Dein geschützter Nachrichtenbereich ist jetzt unten verfügbar.</div>`;
-    await loadApplicantPortal();
+    await loadApplicantPortal(response.id);
     document.querySelector('#applicant-portal').innerHTML = renderApplicantPortal();
     document.querySelector('#applicant-portal').scrollIntoView({ behavior: 'smooth', block: 'center' });
     showToast(`${data.submissionType === 'Antrag' ? 'Dein Antrag' : 'Deine Bewerbung'} wurde übermittelt.`);
@@ -1354,15 +1428,15 @@ async function submitForm(form) {
     await api(`/api/applications/${encodeURIComponent(tracked.id)}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${tracked.token}` },
-      body: data,
+      body: await messageData(form, data),
     });
-    await loadApplicantPortal();
+    await loadApplicantPortal(tracked.id);
     document.querySelector('#applicant-portal').innerHTML = renderApplicantPortal();
     showToast('Deine Nachricht wurde gesendet.');
   } else if (form.id === 'staff-application-message-form') {
     const item = managedSubmissionById(form.dataset.applicationId);
     if (!item) throw new Error('Der Vorgang wurde nicht gefunden.');
-    const message = await api(`/api/applications/${item.id}/messages`, { method: 'POST', body: data });
+    const message = await api(`/api/applications/${item.id}/messages`, { method: 'POST', body: await messageData(form, data) });
     item.messages ||= [];
     item.messages.push(message);
     applicationDetail(item);
@@ -1417,6 +1491,18 @@ async function submitForm(form) {
     render();
     patientDetail(updated);
     showToast('Vitalwerte wurden mit Zeitstempel gespeichert.');
+  } else if (form.id === 'xabcde-edit-form') {
+    const patient = state.patients.find((item) => item.id === state.activePatient);
+    if (!patient) throw new Error('Patient nicht gefunden.');
+    const rescueProtocol = Object.fromEntries(['x', 'a', 'b', 'c', 'd', 'e'].map((section) => [section, data[`rescue${section.toUpperCase()}`]]));
+    if (Object.values(rescueProtocol).some((value) => typeof value !== 'string' || value.length > 2000)) {
+      throw new Error('Jeder xABCDE-Abschnitt darf höchstens 2000 Zeichen enthalten.');
+    }
+    const updated = await api(`/api/patients/${patient.id}`, { method: 'PATCH', body: { rescueProtocol } });
+    state.patients = state.patients.map((item) => item.id === updated.id ? updated : item);
+    render();
+    patientDetail(updated);
+    showToast('xABCDE wurde gespeichert.');
   } else if (form.id === 'patient-edit-form') {
     const patient = state.patients.find((item) => item.id === state.activePatient);
     if (!data.firstName?.trim() && !data.lastName?.trim() && !data.codename?.trim()) throw new Error('Bitte einen Namen oder einen Decknamen angeben.');
@@ -1430,9 +1516,6 @@ async function submitForm(form) {
     data.estimatedAge = data.dobUnknown && data.estimatedAge !== '' ? Number.parseInt(data.estimatedAge, 10) || 0 : null;
     if (data.dobUnknown && !data.estimatedAge && !patient.prearrivalId) throw new Error('Bitte ein ungefähres Alter in Jahren angeben.');
     if (data.dobUnknown) data.dob = '';
-    data.vitals = { bloodPressure: data.bloodPressure, pulse: data.pulse, temperature: data.temperature, oxygen: data.oxygen, bloodGlucose: data.bloodGlucose, etco2: data.etco2, respiratoryRate: data.respiratoryRate };
-    data.rescueProtocol = { x: data.rescueX, a: data.rescueA, b: data.rescueB, c: data.rescueC, d: data.rescueD, e: data.rescueE };
-    for (const name of ['bloodPressure', 'pulse', 'temperature', 'oxygen', 'bloodGlucose', 'etco2', 'respiratoryRate', 'rescueX', 'rescueA', 'rescueB', 'rescueC', 'rescueD', 'rescueE']) delete data[name];
     const updated = await api(`/api/patients/${patient.id}`, { method: 'PATCH', body: data });
     state.patients = state.patients.map((item) => item.id === updated.id ? updated : item);
     render();
@@ -1461,6 +1544,16 @@ async function submitForm(form) {
     render();
     patientDetail(patient);
     showToast('Rettungsdienstmedikament wurde protokolliert.');
+  } else if (form.id === 'patient-document-upload-form') {
+    const patient = state.patients.find((item) => item.id === state.activePatient);
+    if (!patient) throw new Error('Patient nicht gefunden.');
+    const upload = await messageData(form, data);
+    if (!upload.attachment) throw new Error('Bitte eine Datei auswählen.');
+    const result = await api(`/api/patients/${encodeURIComponent(patient.id)}/documents`, { method: 'POST', body: { ...upload, type: 'Upload' } });
+    Object.assign(patient, result.patient);
+    render();
+    patientDetail(patient);
+    showToast('Dokument wurde hochgeladen.');
   } else if (form.id === 'document-form') {
     const patient = state.patients.find((item) => item.id === state.activePatient);
     const patientDocument = await api(`/api/patients/${patient.id}/documents`, { method: 'POST', body: { ...data, type: 'Arztbrief' } });
@@ -1474,20 +1567,21 @@ async function submitForm(form) {
     const patient = state.patients.find((item) => item.id === form.dataset.patientId);
     if (!patient) throw new Error('Patient nicht gefunden.');
     const surgeryId = form.dataset.surgeryId;
-    const updated = await api(`/api/patients/${patient.id}/actions`, {
-      method: 'PATCH',
-      body: { type: 'complete-surgery', surgeryId, documentation: data.treatment },
-    });
+    const surgery = patient.surgeries.find((item) => item.id === surgeryId);
+    if (!surgery) throw new Error('OP-Eintrag nicht gefunden.');
     const opDocument = await api(`/api/patients/${patient.id}/documents`, {
       method: 'POST',
-      body: { ...data, type: 'OP-Bericht', surgeryId },
+      body: { ...data, type: 'OP-Bericht', surgeryId, completeSurgery: true },
     });
     patient.documents ||= [];
     patient.documents.unshift(opDocument);
-    const surgery = updated.surgeries.find((item) => item.id === surgeryId);
-    if (surgery) {
-      patient.events.unshift({ type: 'OP abgeschlossen', text: surgery.procedure, at: surgery.completedAt });
-    }
+    surgery.status = 'Dokumentiert';
+    surgery.documentation = data.treatment.trim().slice(0, 4000);
+    surgery.completedAt = opDocument.createdAt;
+    surgery.completedByUserId = state.user.id;
+    surgery.completedByName = state.user.displayName;
+    patient.events.unshift({ type: 'OP abgeschlossen', text: `${surgery.procedure} · ${state.user.displayName}`, at: opDocument.createdAt });
+    patient.events.unshift({ type: 'OP-Bericht erstellt', text: `${opDocument.title} · ${opDocument.surgeon}`, at: opDocument.createdAt });
     document.querySelector('#modal-root').innerHTML = '';
     render();
     if (state.view === 'surgeries') await loadView('surgeries');
@@ -1571,6 +1665,17 @@ async function submitForm(form) {
     await loadView('consults');
     showToast('Konsil wurde aktualisiert.');
   }
+}
+
+function saveAttachment(attachment) {
+  const binary = atob(attachment.data);
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = attachment.name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 app.addEventListener('click', async (event) => {
@@ -1731,8 +1836,12 @@ app.addEventListener('click', async (event) => {
     else if (action === 'add-user') addUserForm();
     else if (action === 'close-modal') document.querySelector('#modal-root').innerHTML = '';
     else if (action === 'theme-toggle') {
-      applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
-      render();
+      const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      applyTheme(theme);
+      const label = theme === 'dark' ? 'Helles Design' : 'Dunkles Design';
+      const symbol = theme === 'dark' ? '☀' : '☾';
+      actionButton.textContent = actionButton.classList.contains('public-theme-toggle') ? `${symbol} ${label}` : symbol;
+      if (actionButton.hasAttribute('title')) actionButton.title = label;
     }
     else if (action === 'create-letter') {
       const patient = state.patients.find((item) => item.id === state.activePatient);
@@ -1742,6 +1851,9 @@ app.addEventListener('click', async (event) => {
     } else if (action === 'add-vitals') {
       const patient = state.patients.find((item) => item.id === state.activePatient);
       if (patient) vitalEntryForm(patient);
+    } else if (action === 'edit-xabcde') {
+      const patient = state.patients.find((item) => item.id === state.activePatient);
+      if (patient) xABCDEEditForm(patient);
     } else if (action === 'add-rescue-medication') {
       rescueMedicationForm();
     } else if (action === 'download-rescue-protocol') {
@@ -1806,6 +1918,27 @@ app.addEventListener('click', async (event) => {
 });
 
 app.addEventListener('click', async (event) => {
+  const attachmentButton = event.target.closest('[data-download-attachment]');
+  if (attachmentButton) {
+    try {
+      const applicationId = attachmentButton.dataset.applicationId;
+      const tracked = state.trackedApplication;
+      const headers = tracked?.id === applicationId ? { Authorization: `Bearer ${tracked.token}` } : {};
+      const attachment = await api(`/api/applications/${encodeURIComponent(applicationId)}/attachments/${encodeURIComponent(attachmentButton.dataset.downloadAttachment)}`, { headers });
+      saveAttachment(attachment);
+    } catch (error) { showToast(error.message, true); }
+    return;
+  }
+  const patientDownload = event.target.closest('[data-download-patient-document]');
+  if (patientDownload) {
+    try {
+      const patient = state.patients.find((item) => item.id === state.activePatient);
+      if (!patient) throw new Error('Patient nicht gefunden.');
+      const attachment = await api(`/api/patients/${encodeURIComponent(patient.id)}/documents/${encodeURIComponent(patientDownload.dataset.downloadPatientDocument)}/file`);
+      saveAttachment(attachment);
+    } catch (error) { showToast(error.message, true); }
+    return;
+  }
   const editButton = event.target.closest('[data-edit-document]');
   if (editButton) {
     const patient = state.patients.find((item) => item.id === state.activePatient);
@@ -1821,7 +1954,7 @@ app.addEventListener('click', async (event) => {
     try {
       const approved = await api(`/api/patients/${patient.id}/documents/${patientDocument.id}/approve`, { method: 'POST', body: {} });
       Object.assign(patientDocument, approved);
-      patient.events.unshift({ type: 'Arztbrief freigegeben', text: `${document.title} · ${approved.approvedByName}`, at: approved.approvedAt });
+      patient.events.unshift({ type: 'Arztbrief freigegeben', text: `${patientDocument.title} · ${approved.approvedByName}`, at: approved.approvedAt });
       render();
       patientDetail(patient);
       showToast('Arztbrief wurde ärztlich freigegeben.');
@@ -1844,14 +1977,27 @@ app.addEventListener('submit', async (event) => {
   const form = event.target.closest('form');
   if (!form) return;
   event.preventDefault();
+  const submitButton = ['application-form', 'applicant-message-form', 'staff-application-message-form', 'patient-document-upload-form'].includes(form.id)
+    ? form.querySelector('button[type="submit"]') : null;
+  if (submitButton?.disabled) return;
+  if (submitButton) submitButton.disabled = true;
   try {
     await submitForm(form);
   } catch (error) {
     showToast(error.message, true);
+  } finally {
+    if (submitButton) submitButton.disabled = false;
   }
 });
 
 app.addEventListener('change', async (event) => {
+  if (event.target.matches('[data-applicant-select]')) {
+    const loading = loadApplicantPortal(event.target.value);
+    document.querySelector('#applicant-portal').innerHTML = renderApplicantPortal();
+    await loading;
+    document.querySelector('#applicant-portal').innerHTML = renderApplicantPortal();
+    return;
+  }
   if (event.target.name === 'interviewAt' && event.target.closest('#application-note-form') && event.target.value) {
     event.target.form.elements.status.value = 'Gespräch geplant';
   }
@@ -1938,10 +2084,10 @@ app.addEventListener('change', async (event) => {
       }
     }
   }
-  if (event.target.name === 'opCategory' && event.target.closest('#op-report-form')) {
+  if (event.target.name === 'opCategory' && event.target.closest('#op-report-form, #complete-surgery-report-form')) {
     updateOpTemplateOptions(event.target.closest('form'));
   }
-  if (event.target.name === 'template' && event.target.closest('#op-report-form')) {
+  if (event.target.name === 'template' && event.target.closest('#op-report-form, #complete-surgery-report-form')) {
     const template = opReportTemplates[event.target.value];
     if (!template) return;
     const form = event.target.closest('form');
@@ -1987,7 +2133,7 @@ app.addEventListener('change', async (event) => {
 });
 
 app.addEventListener('input', (event) => {
-  if (event.target.name === 'templateSearch' && event.target.closest('#op-report-form')) {
+  if (event.target.name === 'templateSearch' && event.target.closest('#op-report-form, #complete-surgery-report-form')) {
     updateOpTemplateOptions(event.target.closest('form'));
   }
   if (event.target.matches('[data-submission-query]')) {

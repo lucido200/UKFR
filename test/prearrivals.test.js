@@ -42,18 +42,213 @@ async function fixture(t, key) {
   return { base: `http://127.0.0.1:${server.address().port}`, directory };
 }
 
-async function request(base, route, { method = 'GET', body, key, cookie } = {}) {
+async function request(base, route, { method = 'GET', body, key, cookie, token } = {}) {
   const response = await fetch(`${base}${route}`, {
     method,
     headers: {
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       ...(key ? { 'X-API-Key': key } : {}),
       ...(cookie ? { Cookie: cookie } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: response.status, headers: response.headers, body: await response.json() };
 }
+
+test('Antragsanhänge sind dauerhaft, begrenzt und nur für Berechtigte zugänglich', async (t) => {
+  const { base, directory } = await fixture(t);
+  const create = (requestText) => request(base, '/api/applications', {
+    method: 'POST', body: { submissionType: 'Antrag', requestType: 'Beschwerde', requestText, firstName: 'Test', lastName: 'Person' },
+  });
+  const first = (await create('Erster Antrag')).body;
+  const second = (await create('Zweiter Antrag')).body;
+  const messages = `/api/applications/${first.id}/messages`;
+  const attachment = { name: 'dokument.pdf', data: Buffer.from('%PDF-1.4\nTest').toString('base64') };
+  assert.equal((await request(base, messages, { method: 'POST', body: { attachment }, token: second.accessToken })).status, 401);
+  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: 'test.pdf', data: Buffer.from('<script>').toString('base64') } }, token: first.accessToken })).status, 400);
+  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: '../test.pdf', data: attachment.data } }, token: first.accessToken })).status, 400);
+  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: 'test.pdf', data: '!!!!' } }, token: first.accessToken })).status, 400);
+  assert.equal((await request(base, messages, { method: 'POST', body: { text: '' }, token: first.accessToken })).status, 400);
+  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: 'test.pdf', data: Buffer.alloc(512 * 1024 + 1).toString('base64') } }, token: first.accessToken })).status, 400);
+  const sent = await request(base, messages, { method: 'POST', body: { text: '', attachment }, token: first.accessToken });
+  assert.equal(sent.status, 201);
+  assert.equal(sent.body.attachment.name, attachment.name);
+  assert.equal(sent.body.attachment.data, undefined);
+  const download = `/api/applications/${first.id}/attachments/${sent.body.attachment.id}`;
+  assert.equal((await request(base, download, { token: second.accessToken })).status, 401);
+  assert.equal((await request(base, download)).status, 401);
+  assert.equal((await request(base, download, { token: first.accessToken })).body.data, attachment.data);
+  const retrieved = await request(base, messages, { token: first.accessToken });
+  assert.equal(retrieved.body.messages[0].attachment.data, undefined);
+
+  const setup = await request(base, '/api/setup', { method: 'POST', body: { username: 'admin', displayName: 'Test', password: 'test-password-123' } });
+  const cookie = setup.headers.get('set-cookie').split(';')[0];
+  assert.equal((await request(base, download, { cookie })).body.data, attachment.data);
+  assert.equal((await request(base, '/api/requests', { cookie })).body.find((item) => item.id === first.id).messages[0].attachment.data, undefined);
+  const reply = await request(base, messages, { method: 'POST', cookie, body: { attachment } });
+  assert.equal(reply.status, 201);
+  assert.equal(reply.body.authorType, 'staff');
+  assert.equal((await request(base, `/api/applications/${first.id}/attachments/${reply.body.attachment.id}`, { token: first.accessToken })).body.data, attachment.data);
+  const stored = JSON.parse(await fs.readFile(path.join(directory, 'data', 'clinic.json'), 'utf8'));
+  assert.equal(stored.applications.find((item) => item.id === first.id).messages[0].attachment.data, attachment.data);
+  for (let count = 2; count < 20; count++) {
+    assert.equal((await request(base, messages, { method: 'POST', token: first.accessToken, body: { attachment } })).status, 201);
+  }
+  assert.equal((await request(base, messages, { method: 'POST', token: first.accessToken, body: { attachment } })).status, 400);
+  const application = await request(base, '/api/applications', { method: 'POST', body: {
+    firstName: 'Test', lastName: 'Person', department: 'Pflegedienst', motivation: 'Test',
+  } });
+  assert.equal((await request(base, `/api/applications/${application.body.id}/messages`, { method: 'POST', token: application.body.accessToken, body: { attachment } })).status, 400);
+});
+
+test('Antragsanhänge akzeptieren die Dateigrenze und setzen die Gesamtgrenze durch', async (t) => {
+  const { base } = await fixture(t);
+  const created = await request(base, '/api/applications', { method: 'POST', body: {
+    submissionType: 'Antrag', requestType: 'Beschwerde', requestText: 'Test', firstName: 'Test', lastName: 'Person',
+  } });
+  const bytes = Buffer.alloc(512 * 1024);
+  bytes.write('%PDF-');
+  const attachment = { name: 'test.pdf', data: bytes.toString('base64') };
+  const route = `/api/applications/${created.body.id}/messages`;
+  for (let count = 0; count < 10; count++) {
+    assert.equal((await request(base, route, { method: 'POST', token: created.body.accessToken, body: { attachment } })).status, 201);
+  }
+  const extra = { name: 'extra.pdf', data: Buffer.from('%PDF-').toString('base64') };
+  const rejected = await request(base, route, { method: 'POST', token: created.body.accessToken, body: { attachment: extra } });
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.body.error, /5 MB/);
+});
+
+test('Patientendokumente werden geprüft und nur für Berechtigte bereitgestellt', async (t) => {
+  const { base, directory } = await fixture(t, 'fictional-test-key');
+  const setup = await request(base, '/api/setup', { method: 'POST', body: { username: 'admin', displayName: 'Test', password: 'test-password-123' } });
+  const cookie = setup.headers.get('set-cookie').split(';')[0];
+  const created = await request(base, '/api/prearrivals', { method: 'POST', key: 'fictional-test-key', body: {
+    externalId: 'patient-document-test', firstName: 'Test', lastName: 'Person', unit: 'RTW 1', sender: 'Team',
+  } });
+  const patientId = created.body.patientId;
+  const route = `/api/patients/${patientId}/documents`;
+  const attachment = { name: 'dokument.pdf', data: Buffer.from('%PDF-1.4\nTest').toString('base64') };
+  const upload = (file, auth = cookie) => request(base, route, { method: 'POST', cookie: auth, body: { type: 'Upload', attachment: file } });
+  assert.equal((await upload(attachment, '')).status, 401);
+  for (const file of [
+    { name: '../test.pdf', data: attachment.data },
+    { name: 'test.pdf', data: '!!!!' },
+    { name: 'test.pdf', data: Buffer.from('<script>').toString('base64') },
+    { name: 'test.pdf', data: Buffer.alloc(512 * 1024 + 1).toString('base64') },
+  ]) assert.equal((await upload(file)).status, 400);
+  const sent = await upload(attachment);
+  assert.equal(sent.status, 201);
+  assert.equal(sent.body.document.title, attachment.name);
+  assert.equal(sent.body.document.attachment.data, undefined);
+  assert.equal(sent.body.patient.documents[0].attachment.data, undefined);
+  const download = `${route}/${sent.body.document.id}/file`;
+  assert.equal((await request(base, download)).status, 401);
+  assert.equal((await request(base, download, { cookie })).body.data, attachment.data);
+  assert.equal((await request(base, route, { cookie })).body[0].attachment.data, undefined);
+  assert.equal((await request(base, '/api/patients', { cookie })).body[0].documents[0].attachment.data, undefined);
+  const patched = await request(base, `/api/patients/${patientId}`, { method: 'PATCH', cookie, body: { firstName: 'Neu' } });
+  assert.equal(patched.body.documents[0].attachment.data, undefined);
+  const medication = await request(base, `/api/patients/${patientId}/rescue-medications`, { method: 'POST', cookie, body: { name: 'Test', dose: '1 mg' } });
+  assert.equal(medication.body.patient.documents[0].attachment.data, undefined);
+  const diagnosis = await request(base, `/api/patients/${patientId}/diagnoses`, { method: 'POST', cookie, body: { classification: 'Diagnose', name: 'Test', justification: 'Test' } });
+  assert.equal(diagnosis.body.patient.documents[0].attachment.data, undefined);
+  const action = await request(base, `/api/patients/${patientId}/actions`, { method: 'PATCH', cookie, body: { type: 'surgery', procedure: 'Test', scheduledAt: '2026-01-01' } });
+  assert.equal(action.body.documents[0].attachment.data, undefined);
+  const stored = JSON.parse(await fs.readFile(path.join(directory, 'data', 'clinic.json'), 'utf8'));
+  assert.equal(stored.patients[0].documents[0].attachment.data, attachment.data);
+  await request(base, '/api/users', { method: 'POST', cookie, body: { username: 'personal', displayName: 'Personal', password: 'test-password-123', role: 'personal' } });
+  const login = await request(base, '/api/login', { method: 'POST', body: { username: 'personal', password: 'test-password-123' } });
+  const personalCookie = login.headers.get('set-cookie').split(';')[0];
+  assert.equal((await upload(attachment, personalCookie)).status, 403);
+  assert.equal((await request(base, download, { cookie: personalCookie })).status, 403);
+  const doctor = await request(base, '/api/users', { method: 'POST', cookie, body: { username: 'klinik', displayName: 'Arzt', password: 'test-password-123', role: 'klinik' } });
+  const doctorLogin = await request(base, '/api/login', { method: 'POST', body: { username: 'klinik', password: 'test-password-123' } });
+  const doctorCookie = doctorLogin.headers.get('set-cookie').split(';')[0];
+  assert.equal((await request(base, download, { cookie: doctorCookie })).body.data, attachment.data);
+  const letter = await request(base, route, { method: 'POST', cookie, body: {
+    type: 'Arztbrief', title: 'Brief', recipient: 'Empfänger', treatingDoctorUserId: doctor.body.id,
+  } });
+  assert.equal(letter.status, 201);
+  const edit = await request(base, `${route}/${letter.body.id}`, { method: 'PATCH', cookie, body: { title: 'Bearbeiteter Brief' } });
+  assert.equal(edit.body.title, 'Bearbeiteter Brief');
+  const approved = await request(base, `${route}/${letter.body.id}/approve`, { method: 'POST', cookie: doctorCookie, body: {} });
+  assert.equal(approved.body.status, 'Freigegeben');
+  assert.equal((await request(base, `${route}/${letter.body.id}/file`, { cookie })).status, 404);
+  const report = await request(base, route, { method: 'POST', cookie, body: { type: 'OP-Bericht', title: 'Operation' } });
+  assert.equal(report.status, 201);
+  assert.equal(report.body.status, 'Freigegeben');
+  assert.equal((await upload({ name: 'bild.png', data: Buffer.from('89504e470d0a1a0a', 'hex').toString('base64') })).status, 201);
+  assert.equal((await upload({ name: 'bild.jpg', data: Buffer.from('ffd8ff', 'hex').toString('base64') })).status, 201);
+  for (let count = 3; count < 20; count++) assert.equal((await upload(attachment)).status, 201);
+  assert.equal((await upload(attachment)).status, 400);
+});
+
+test('Patientendokumente beachten Gesamtgröße und Aufbewahrungsfristen', async (t) => {
+  const { base, directory } = await fixture(t);
+  const bytes = Buffer.alloc(512 * 1024);
+  bytes.write('%PDF-');
+  const attachment = { id: 'file', name: 'test.pdf', size: bytes.length, data: bytes.toString('base64') };
+  const now = Date.now();
+  const recent = new Date(now).toISOString();
+  const old = new Date(now - 20 * 86400000).toISOString();
+  const expired = new Date(now - 200 * 86400000).toISOString();
+  const docs = Array.from({ length: 8 }, (_, i) => ({ id: `recent-${i}`, type: 'Upload', status: 'Hochgeladen', createdAt: recent, attachment }));
+  docs.push({ id: 'archived', type: 'Upload', status: 'Hochgeladen', createdAt: old, attachment });
+  docs.push({ id: 'expired', type: 'Upload', status: 'Hochgeladen', createdAt: expired, attachment });
+  await fs.mkdir(path.join(directory, 'data'));
+  await fs.writeFile(path.join(directory, 'data', 'clinic.json'), JSON.stringify({
+    users: [], applications: [], patients: [{ id: 'patient', documents: docs, events: [] }], staff: [], prearrivals: [], sessions: [], consultDetails: {},
+  }));
+  const setup = await request(base, '/api/setup', { method: 'POST', body: { username: 'admin', displayName: 'Test', password: 'test-password-123' } });
+  const cookie = setup.headers.get('set-cookie').split(';')[0];
+  const route = '/api/patients/patient/documents';
+  const list = await request(base, route, { cookie });
+  assert.equal(list.body.length, 9);
+  const archived = list.body.find((item) => item.id === 'archived');
+  assert.equal(archived.status, 'Archiviert');
+  assert.equal(archived.statusBeforeArchive, 'Hochgeladen');
+  assert.equal((await request(base, `${route}/archived/file`, { cookie })).body.data, attachment.data);
+  assert.equal((await request(base, `${route}/expired/file`, { cookie })).status, 404);
+  const atLimit = await request(base, route, { method: 'POST', cookie, body: { type: 'Upload', attachment } });
+  assert.equal(atLimit.status, 201);
+  const extra = await request(base, route, { method: 'POST', cookie, body: { type: 'Upload', attachment: { name: 'extra.pdf', data: Buffer.from('%PDF-').toString('base64') } } });
+  assert.equal(extra.status, 400);
+  assert.match(extra.body.error, /5 MB/);
+  const stored = JSON.parse(await fs.readFile(path.join(directory, 'data', 'clinic.json'), 'utf8'));
+  assert.equal(stored.patients[0].documents.some((item) => item.id === 'expired'), false);
+});
+
+test('xABCDE und Stammdaten lassen Rettungsdienstübergabe und Vitalwerte unverändert', async (t) => {
+  const { base } = await fixture(t, 'fictional-test-key');
+  const setup = await request(base, '/api/setup', { method: 'POST', body: { username: 'admin', displayName: 'Test', password: 'test-password-123' } });
+  const cookie = setup.headers.get('set-cookie').split(';')[0];
+  const created = await request(base, '/api/prearrivals', { method: 'POST', key: 'fictional-test-key', body: {
+    externalId: 'xabcde-test', firstName: 'Test', lastName: 'Person', unit: 'RTW 1', sender: 'Team',
+    incident: 'Einsatzgrund', interventions: 'Maßnahmen', note: 'Übergabenotiz',
+    assessment: { a: 'Atemweg frei' }, vitals: { pulse: '80' },
+  } });
+  const patientId = created.body.patientId;
+  const medication = await request(base, `/api/patients/${patientId}/rescue-medications`, { method: 'POST', cookie, body: { name: 'Testmedikament', dose: '5 mg' } });
+  const before = medication.body.patient;
+  const edited = await request(base, `/api/patients/${patientId}`, { method: 'PATCH', cookie, body: {
+    rescueProtocol: { x: '', a: 'Patient intubiert', b: 'O₂ über Maske', c: '', d: '', e: '' },
+  } });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.body.rescueProtocol.a, 'Patient intubiert');
+  assert.deepEqual(edited.body.rescueHandoff, before.rescueHandoff);
+  assert.deepEqual(edited.body.rescueMedications, before.rescueMedications);
+  assert.deepEqual(edited.body.vitals, before.vitals);
+  assert.deepEqual(edited.body.vitalsHistory, before.vitalsHistory);
+  assert.equal(edited.body.events[0].type, 'xABCDE aktualisiert');
+  const masterData = await request(base, `/api/patients/${patientId}`, { method: 'PATCH', cookie, body: { firstName: 'Neu' } });
+  assert.equal(masterData.status, 200);
+  assert.deepEqual(masterData.body.rescueProtocol, edited.body.rescueProtocol);
+  assert.deepEqual(masterData.body.rescueHandoff, before.rescueHandoff);
+  assert.deepEqual(masterData.body.rescueMedications, before.rescueMedications);
+  assert.deepEqual(masterData.body.vitalsHistory, before.vitalsHistory);
+});
 
 test('Schnittstelle verweigert Anfragen ohne konfigurierten Schlüssel', async (t) => {
   const { base } = await fixture(t);
