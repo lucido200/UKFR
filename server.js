@@ -310,17 +310,32 @@ function staffProfileForUser(user) {
   return store.staff?.find((person) => person.userId === user.id) || null;
 }
 
+function staffSpecializations(person) {
+  if (Array.isArray(person?.specializations)) return person.specializations;
+  return person?.specialization ? [person.specialization] : [];
+}
+
+function submittedSpecializations(body) {
+  const values = body.specializations !== undefined
+    ? body.specializations
+    : body.specialization === undefined || body.specialization === '' ? [] : [body.specialization];
+  if (!Array.isArray(values) || values.some((value) => !medicalSpecializations.includes(value))) return null;
+  return [...new Set(values)];
+}
+
 function publicUser(user) {
   const staffProfile = staffProfileForUser(user);
   const linkedProfile = store.staff?.find((person) => person.userId === user.id);
   const surgicalSpecializations = ['Allgemeinchirurgie', 'Unfallchirurgie', 'Herzchirurgie', 'Neurochirurgie'];
+  const specializations = staffSpecializations(staffProfile);
   return {
     id: user.id,
     username: user.username,
     displayName: user.displayName,
     role: user.role,
-    specialization: staffProfile?.specialization || '',
-    isSurgical: user.role === 'admin' || surgicalSpecializations.includes(staffProfile?.specialization),
+    specialization: specializations[0] || '',
+    specializations,
+    isSurgical: user.role === 'admin' || specializations.some((specialization) => surgicalSpecializations.includes(specialization)),
     canManageRequests: canManageRequests(user),
     canManageConsults: canManageConsults(user),
     staffId: linkedProfile?.id || '',
@@ -418,20 +433,19 @@ function canManageRequests(user) {
   const profile = staffProfileForUser(user);
   return Boolean(profile?.status === 'Aktiv'
     && profile.department === 'Ärztlicher Dienst'
-    && profile.specialization === requestManagementSpecialization);
+    && staffSpecializations(profile).includes(requestManagementSpecialization));
 }
 
-function consultSpecializationFor(user) {
-  if (user?.role !== 'klinik') return '';
+function consultSpecializationsFor(user) {
+  if (user?.role !== 'klinik') return [];
   const profile = staffProfileForUser(user);
   if (profile?.status !== 'Aktiv' || profile.department !== 'Ärztlicher Dienst'
-    || !specializationEligibleRoles.includes(profile.role)
-    || !medicalSpecializations.includes(profile.specialization)) return '';
-  return profile?.specialization || '';
+    || !specializationEligibleRoles.includes(profile.role)) return [];
+  return staffSpecializations(profile).filter((specialization) => medicalSpecializations.includes(specialization));
 }
 
 function canManageConsults(user) {
-  return Boolean(consultSpecializationFor(user));
+  return consultSpecializationsFor(user).length > 0;
 }
 
 function canManageSubmission(user, application) {
@@ -445,7 +459,7 @@ function canManageSurgeries(user) {
   if (!user) return false;
   if (user.role === 'admin') return true;
   const surgicalSpecializations = ['Allgemeinchirurgie', 'Unfallchirurgie', 'Herzchirurgie', 'Neurochirurgie'];
-  return surgicalSpecializations.includes(staffProfileForUser(user)?.specialization);
+  return staffSpecializations(staffProfileForUser(user)).some((specialization) => surgicalSpecializations.includes(specialization));
 }
 
 function destinationCategoryForRoom(roomId) {
@@ -870,10 +884,10 @@ async function handleApi(request, response, url) {
   }
 
   if (route === '/api/consults' && method === 'GET') {
-    const specialty = consultSpecializationFor(user);
-    if (!specialty) return sendJson(response, 403, { error: 'Nur aktive Ärzt:innen mit eingetragener Fachrichtung dürfen Konsile einsehen.' });
+    const specialties = consultSpecializationsFor(user);
+    if (!specialties.length) return sendJson(response, 403, { error: 'Nur aktive Ärzt:innen mit eingetragener Fachrichtung dürfen Konsile einsehen.' });
     const consults = store.patients.flatMap((patient) => (patient.consults || [])
-      .filter((consult) => consult.specialty === specialty)
+      .filter((consult) => specialties.includes(consult.specialty))
       .map((consult) => {
         const details = store.consultDetails[consult.id] || {};
         return {
@@ -895,13 +909,13 @@ async function handleApi(request, response, url) {
 
   const consultMatch = route.match(/^\/api\/consults\/([^/]+)\/([^/]+)$/);
   if (consultMatch && method === 'PATCH') {
-    const specialty = consultSpecializationFor(user);
-    if (!specialty) return sendJson(response, 403, { error: 'Nur aktive Ärzt:innen mit eingetragener Fachrichtung dürfen Konsile bearbeiten.' });
+    const specialties = consultSpecializationsFor(user);
+    if (!specialties.length) return sendJson(response, 403, { error: 'Nur aktive Ärzt:innen mit eingetragener Fachrichtung dürfen Konsile bearbeiten.' });
     const patient = store.patients.find((item) => item.id === consultMatch[1]);
     if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
     const consult = (patient.consults || []).find((item) => item.id === consultMatch[2]);
     if (!consult) return sendJson(response, 404, { error: 'Konsil nicht gefunden.' });
-    if (consult.specialty !== specialty) return sendJson(response, 403, { error: 'Dieses Konsil gehört nicht zu deiner Fachrichtung.' });
+    if (!specialties.includes(consult.specialty)) return sendJson(response, 403, { error: 'Dieses Konsil gehört nicht zu deinen Fachrichtungen.' });
     const body = await readBody(request);
     const consultStatuses = ['Angefragt', 'Angenommen', 'In Bearbeitung', 'Abgeschlossen', 'Abgelehnt'];
     if (body.status !== undefined && !consultStatuses.includes(body.status)) {
@@ -1418,15 +1432,16 @@ async function handleApi(request, response, url) {
     }
     if (!departments.includes(body.department)) return sendJson(response, 400, { error: 'Ungültige Abteilung.' });
     if (!departmentRoles[body.department]?.includes(body.role)) return sendJson(response, 400, { error: 'Die Position passt nicht zur Abteilung.' });
-    if (body.specialization && (!specializationEligibleRoles.includes(body.role) || body.department !== 'Ärztlicher Dienst')) {
+    const specializations = submittedSpecializations(body);
+    if (!specializations) return sendJson(response, 400, { error: 'Ungültige Fachrichtung.' });
+    if (specializations.length && (!specializationEligibleRoles.includes(body.role) || body.department !== 'Ärztlicher Dienst')) {
       return sendJson(response, 400, { error: 'Eine Fachrichtung ist ab Facharzt im Ärztlichen Dienst möglich.' });
     }
-    if (body.specialization && !medicalSpecializations.includes(body.specialization)) return sendJson(response, 400, { error: 'Ungültige Fachrichtung.' });
     if (body.airRescueRole && !airRescueRoles.includes(body.airRescueRole)) return sendJson(response, 400, { error: 'Ungültige Zusatzrolle Luftrettung.' });
     const person = {
       id: id(), name: requiredText(body.name, 'Name', 120), role: requiredText(body.role, 'Position', 100),
       department: requiredText(body.department, 'Abteilung', 100), discord: String(body.discord || ''), status: 'Aktiv',
-      specialization: body.department === 'Ärztlicher Dienst' ? String(body.specialization || '') : '',
+      specialization: specializations[0] || '', specializations,
       airRescueRole: String(body.airRescueRole || ''),
       userId: linkedAccount?.id || '',
       actions: [{ type: 'Einstellung', text: 'In die Personalliste aufgenommen.', at: new Date().toISOString(), by: user.displayName }],
@@ -1469,12 +1484,17 @@ async function handleApi(request, response, url) {
       if (body.department) updatedPerson.department = String(body.department).slice(0, 100);
       if (!departments.includes(updatedPerson.department)) return sendJson(response, 400, { error: 'Ungültige Abteilung.' });
       if (!departmentRoles[updatedPerson.department]?.includes(updatedPerson.role)) return sendJson(response, 400, { error: 'Die Position passt nicht zur Abteilung.' });
-      if (body.specialization !== undefined) {
-        if (body.specialization && (!specializationEligibleRoles.includes(updatedPerson.role) || updatedPerson.department !== 'Ärztlicher Dienst')) {
+      if (body.specializations !== undefined || body.specialization !== undefined) {
+        const specializations = submittedSpecializations(body);
+        if (!specializations) return sendJson(response, 400, { error: 'Ungültige Fachrichtung.' });
+        if (specializations.length && (!specializationEligibleRoles.includes(updatedPerson.role) || updatedPerson.department !== 'Ärztlicher Dienst')) {
           return sendJson(response, 400, { error: 'Eine Fachrichtung ist ab Facharzt im Ärztlichen Dienst möglich.' });
         }
-        if (body.specialization && !medicalSpecializations.includes(body.specialization)) return sendJson(response, 400, { error: 'Ungültige Fachrichtung.' });
-        updatedPerson.specialization = updatedPerson.department === 'Ärztlicher Dienst' ? String(body.specialization || '') : '';
+        updatedPerson.specialization = specializations[0] || '';
+        updatedPerson.specializations = specializations;
+      } else if (updatedPerson.department !== 'Ärztlicher Dienst' || !specializationEligibleRoles.includes(updatedPerson.role)) {
+        updatedPerson.specialization = '';
+        updatedPerson.specializations = [];
       }
       if (body.airRescueRole !== undefined) {
         if (body.airRescueRole && !airRescueRoles.includes(body.airRescueRole)) return sendJson(response, 400, { error: 'Ungültige Zusatzrolle Luftrettung.' });

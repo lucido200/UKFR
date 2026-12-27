@@ -40,6 +40,30 @@ function createPortal() {
   return { context, listeners, allListeners, app, modalRoot, input, storage };
 }
 
+test('Personalformular zeigt mehrere Fachrichtungen und übernimmt vorhandene Einträge', () => {
+  const { context, modalRoot } = createPortal();
+  vm.runInContext(`
+    state.user = { role: 'admin' };
+    state.users = [];
+    state.staff = [];
+    staffDetail({ id: 'staff-1', name: 'Test', role: 'Facharzt/-in', department: 'Ärztlicher Dienst',
+      status: 'Aktiv', specialization: 'Kardiologie', actions: [] });
+  `, context);
+  assert.match(modalRoot.innerHTML, /value="Kardiologie" checked/);
+  vm.runInContext(`
+    staffDetail({ id: 'staff-1', name: 'Test', role: 'Facharzt/-in', department: 'Ärztlicher Dienst',
+      status: 'Aktiv', specializations: ['Kardiologie', 'Neurologie'], actions: [] });
+    globalThis.FormData = class {
+      entries() { return [['specializations', 'Kardiologie'], ['specializations', 'Neurologie']][Symbol.iterator](); }
+      getAll() { return ['Kardiologie', 'Neurologie']; }
+    };
+    globalThis.submitted = formData({ id: 'staff-form', querySelectorAll: () => [] });
+  `, context);
+  assert.match(modalRoot.innerHTML, /value="Kardiologie" checked/);
+  assert.match(modalRoot.innerHTML, /value="Neurologie" checked/);
+  assert.deepEqual(Array.from(context.submitted.specializations), ['Kardiologie', 'Neurologie']);
+});
+
 test('Voranmeldungsalarm meldet nur neue IDs und läuft nicht nach Abmeldung weiter', async () => {
   const { context } = createPortal();
   vm.runInContext(`
