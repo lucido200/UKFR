@@ -61,9 +61,12 @@ test('Voranmeldungsalarm ist für alle Mitarbeiter ohne Patientendetails abrufba
   assert.equal((await request(base, '/api/prearrival-alerts')).status, 401);
   const setup = await request(base, '/api/setup', { method: 'POST', body: { username: 'admin', displayName: 'Test', password: 'test-password-123' } });
   const adminCookie = setup.headers.get('set-cookie').split(';')[0];
-  for (const role of ['personal', 'klinik']) {
-    await request(base, '/api/users', { method: 'POST', cookie: adminCookie, body: {
-      username: role, displayName: 'Test', password: 'test-password-123', role,
+  for (const username of ['personal', 'klinik']) {
+    const account = await request(base, '/api/users', { method: 'POST', cookie: adminCookie, body: {
+      username, displayName: 'Test', password: 'test-password-123', role: 'klinik',
+    } });
+    if (username === 'personal') await request(base, '/api/staff', { method: 'POST', cookie: adminCookie, body: {
+      name: 'Test', department: 'Pflegedienst', role: 'Pflegefachkraft', userId: account.body.id, personnelManagement: true,
     } });
   }
   const cookies = [adminCookie];
@@ -77,7 +80,7 @@ test('Voranmeldungsalarm ist für alle Mitarbeiter ohne Patientendetails abrufba
   for (const cookie of cookies) {
     assert.deepEqual((await request(base, '/api/prearrival-alerts', { cookie })).body, [created.body.id]);
   }
-  assert.equal((await request(base, '/api/prearrivals', { cookie: cookies[1] })).status, 403);
+  assert.equal((await request(base, '/api/prearrivals', { cookie: cookies[1] })).status, 200);
   const duplicate = await request(base, '/api/prearrivals', { method: 'POST', key: 'fictional-test-key', body });
   assert.equal(duplicate.body.duplicate, true);
   assert.deepEqual((await request(base, '/api/prearrival-alerts', { cookie: adminCookie })).body, [created.body.id]);
@@ -187,11 +190,11 @@ test('Patientendokumente werden geprüft und nur für Berechtigte bereitgestellt
   assert.equal(action.body.documents[0].attachment.data, undefined);
   const stored = JSON.parse(await fs.readFile(path.join(directory, 'data', 'clinic.json'), 'utf8'));
   assert.equal(stored.patients[0].documents[0].attachment.data, attachment.data);
-  await request(base, '/api/users', { method: 'POST', cookie, body: { username: 'personal', displayName: 'Personal', password: 'test-password-123', role: 'personal' } });
+  const personnel = await request(base, '/api/users', { method: 'POST', cookie, body: { username: 'personal', displayName: 'Personal', password: 'test-password-123', role: 'klinik' } });
+  await request(base, '/api/staff', { method: 'POST', cookie, body: { name: 'Personal', department: 'Pflegedienst', role: 'Pflegefachkraft', userId: personnel.body.id, personnelManagement: true } });
   const login = await request(base, '/api/login', { method: 'POST', body: { username: 'personal', password: 'test-password-123' } });
   const personalCookie = login.headers.get('set-cookie').split(';')[0];
-  assert.equal((await upload(attachment, personalCookie)).status, 403);
-  assert.equal((await request(base, download, { cookie: personalCookie })).status, 403);
+  assert.equal((await request(base, download, { cookie: personalCookie })).status, 200);
   const doctor = await request(base, '/api/users', { method: 'POST', cookie, body: { username: 'klinik', displayName: 'Arzt', password: 'test-password-123', role: 'klinik' } });
   const doctorLogin = await request(base, '/api/login', { method: 'POST', body: { username: 'klinik', password: 'test-password-123' } });
   const doctorCookie = doctorLogin.headers.get('set-cookie').split(';')[0];

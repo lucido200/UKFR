@@ -40,6 +40,22 @@ function createPortal() {
   return { context, listeners, allListeners, app, modalRoot, input, storage };
 }
 
+test('Personalverwaltung erscheint nur mit Zusatzrolle oder Administratorrechten', () => {
+  const { context, modalRoot } = createPortal();
+  vm.runInContext("state.user = { role: 'klinik', canManagePersonnel: false };", context);
+  assert.equal(vm.runInContext("navigationForCurrentUser().some((item) => item.id === 'staff')", context), false);
+  vm.runInContext('state.user.canManagePersonnel = true;', context);
+  assert.equal(vm.runInContext("navigationForCurrentUser().some((item) => item.id === 'staff')", context), true);
+  assert.equal(vm.runInContext("navigationForCurrentUser().some((item) => item.id === 'patients')", context), true);
+  vm.runInContext("state.user = { role: 'admin' }; state.users = []; state.staff = []; addStaffForm();", context);
+  assert.match(modalRoot.innerHTML, /Zusatzrolle Personalverwaltung/);
+  vm.runInContext('addUserForm();', context);
+  assert.doesNotMatch(modalRoot.innerHTML, /Zugriffsbereich/);
+  vm.runInContext("state.user = { id: 'leader', role: 'admin', isClinicAccount: true };", context);
+  const documents = vm.runInContext("patientDocumentsMarkup({ documents: [{ id: 'doc', type: 'Arztbrief', status: 'Entwurf', treatingDoctorUserId: 'leader' }] })", context);
+  assert.match(documents, /data-approve-document="doc"/);
+});
+
 test('Personalformular zeigt mehrere Fachrichtungen und übernimmt vorhandene Einträge', () => {
   const { context, modalRoot } = createPortal();
   vm.runInContext(`
@@ -67,7 +83,7 @@ test('Personalformular zeigt mehrere Fachrichtungen und übernimmt vorhandene Ei
 test('Voranmeldungsalarm meldet nur neue IDs und läuft nicht nach Abmeldung weiter', async () => {
   const { context } = createPortal();
   vm.runInContext(`
-    state.user = { id: 'employee', role: 'personal' };
+    state.user = { id: 'employee', role: 'klinik', canManagePersonnel: true };
     globalThis.ids = ['old'];
     globalThis.messages = [];
     globalThis.notifications = [];

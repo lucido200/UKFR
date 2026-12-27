@@ -177,6 +177,7 @@ async function loadStore() {
   for (const person of store.staff || []) {
     if (typeof person.userId !== 'string') { person.userId = ''; migrated = true; }
   }
+  if (!databasePool && migratePersonnelAccounts()) migrated = true;
   for (const patient of store.patients) {
     if (!['SKI', 'SKII', 'SKIII', 'SKIV'].includes(patient.triageCategory)) { patient.triageCategory = ''; migrated = true; }
     if (!Array.isArray(patient.vitalsHistory)) { patient.vitalsHistory = []; migrated = true; }
@@ -205,6 +206,7 @@ async function runWithDatabaseState(callback, response = null) {
     }
     store = result.rows[0].data;
     await requestContext.run(context, async () => {
+      if (migratePersonnelAccounts()) await persist();
       await pruneExpiredSessions();
       await archiveExpiredDocuments();
       await callback();
@@ -310,6 +312,31 @@ function staffProfileForUser(user) {
   return store.staff?.find((person) => person.userId === user.id) || null;
 }
 
+function migratePersonnelAccounts() {
+  let migrated = false;
+  for (const user of store.users || []) {
+    if (user.role !== 'personal') continue;
+    const profile = staffProfileForUser(user);
+    if (profile) profile.personnelManagement = true;
+    user.role = 'klinik';
+    migrated = true;
+  }
+  return migrated;
+}
+
+function isAdmin(user) {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  const profile = staffProfileForUser(user);
+  return Boolean(profile?.status === 'Aktiv' && profile.department === 'Klinikleitung');
+}
+
+function canManagePersonnel(user) {
+  if (isAdmin(user)) return true;
+  const profile = staffProfileForUser(user);
+  return Boolean(profile?.status === 'Aktiv' && profile.personnelManagement === true);
+}
+
 function staffSpecializations(person) {
   if (Array.isArray(person?.specializations)) return person.specializations;
   return person?.specialization ? [person.specialization] : [];
@@ -332,10 +359,12 @@ function publicUser(user) {
     id: user.id,
     username: user.username,
     displayName: user.displayName,
-    role: user.role,
+    role: isAdmin(user) ? 'admin' : user.role,
+    isClinicAccount: user.role === 'klinik',
     specialization: specializations[0] || '',
     specializations,
-    isSurgical: user.role === 'admin' || specializations.some((specialization) => surgicalSpecializations.includes(specialization)),
+    isSurgical: isAdmin(user) || specializations.some((specialization) => surgicalSpecializations.includes(specialization)),
+    canManagePersonnel: canManagePersonnel(user),
     canManageRequests: canManageRequests(user),
     canManageConsults: canManageConsults(user),
     staffId: linkedProfile?.id || '',
@@ -424,11 +453,13 @@ function currentUser(request) {
 }
 
 function hasRole(user, roles) {
-  return Boolean(user && roles.includes(user.role));
+  return Boolean(user && ((roles.includes('admin') && isAdmin(user))
+    || (roles.includes('personal') && canManagePersonnel(user))
+    || (roles.includes('klinik') && user.role === 'klinik')));
 }
 
 function canManageRequests(user) {
-  if (user?.role === 'admin') return true;
+  if (isAdmin(user)) return true;
   if (user?.role !== 'klinik') return false;
   const profile = staffProfileForUser(user);
   return Boolean(profile?.status === 'Aktiv'
@@ -457,7 +488,7 @@ function canManageSubmission(user, application) {
 
 function canManageSurgeries(user) {
   if (!user) return false;
-  if (user.role === 'admin') return true;
+  if (isAdmin(user)) return true;
   const surgicalSpecializations = ['Allgemeinchirurgie', 'Unfallchirurgie', 'Herzchirurgie', 'Neurochirurgie'];
   return staffSpecializations(staffProfileForUser(user)).some((specialization) => surgicalSpecializations.includes(specialization));
 }
@@ -1416,7 +1447,7 @@ async function handleApi(request, response, url) {
 
   if (route === '/api/staff' && method === 'GET') {
     if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
-    if (user.role === 'admin') return sendJson(response, 200, store.staff);
+    if (isAdmin(user)) return sendJson(response, 200, store.staff);
     return sendJson(response, 200, store.staff.map(({ userId, ...person }) => ({ ...person, accountLinked: Boolean(userId) })));
   }
 
@@ -1424,7 +1455,10 @@ async function handleApi(request, response, url) {
     if (!hasRole(user, ['admin', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     const body = await readBody(request);
     if (body.userId !== undefined && typeof body.userId !== 'string') return sendJson(response, 400, { error: 'Ungültige Kontozuordnung.' });
-    if (body.userId && user.role !== 'admin') return sendJson(response, 403, { error: 'Nur die Administration darf Konten zuordnen.' });
+    if (body.userId && !isAdmin(user)) return sendJson(response, 403, { error: 'Nur die Administration darf Konten zuordnen.' });
+    if (body.personnelManagement !== undefined && typeof body.personnelManagement !== 'boolean') return sendJson(response, 400, { error: 'Ungültige Zusatzrolle Personalverwaltung.' });
+    if (body.personnelManagement && !isAdmin(user)) return sendJson(response, 403, { error: 'Nur die Administration darf die Zusatzrolle Personalverwaltung vergeben.' });
+    if (body.department === 'Klinikleitung' && !isAdmin(user)) return sendJson(response, 403, { error: 'Nur die Administration darf Personal der Klinikleitung zuordnen.' });
     const linkedAccount = body.userId ? store.users.find((account) => account.id === body.userId) : null;
     if (body.userId && !linkedAccount) return sendJson(response, 404, { error: 'Benutzerkonto nicht gefunden.' });
     if (linkedAccount && store.staff.some((person) => person.userId === linkedAccount.id)) {
@@ -1443,6 +1477,7 @@ async function handleApi(request, response, url) {
       department: requiredText(body.department, 'Abteilung', 100), discord: String(body.discord || ''), status: 'Aktiv',
       specialization: specializations[0] || '', specializations,
       airRescueRole: String(body.airRescueRole || ''),
+      personnelManagement: body.personnelManagement === true,
       userId: linkedAccount?.id || '',
       actions: [{ type: 'Einstellung', text: 'In die Personalliste aufgenommen.', at: new Date().toISOString(), by: user.displayName }],
     };
@@ -1453,7 +1488,7 @@ async function handleApi(request, response, url) {
 
   const staffAccountMatch = route.match(/^\/api\/staff\/([^/]+)\/account$/);
   if (staffAccountMatch && method === 'PATCH') {
-    if (user.role !== 'admin') return sendJson(response, 403, { error: 'Nur die Administration darf Konten zuordnen.' });
+    if (!isAdmin(user)) return sendJson(response, 403, { error: 'Nur die Administration darf Konten zuordnen.' });
     const person = store.staff.find((item) => item.id === staffAccountMatch[1]);
     if (!person) return sendJson(response, 404, { error: 'Personalakte nicht gefunden.' });
     const body = await readBody(request);
@@ -1475,6 +1510,12 @@ async function handleApi(request, response, url) {
     if (!person) return sendJson(response, 404, { error: 'Personalakte nicht gefunden.' });
     const body = await readBody(request);
     if (!['Beförderung', 'Ernennung', 'Abmahnung', 'Entlassung', 'Versetzung'].includes(body.type)) return sendJson(response, 400, { error: 'Ungültige Personalmaßnahme.' });
+    if (body.personnelManagement !== undefined && typeof body.personnelManagement !== 'boolean') return sendJson(response, 400, { error: 'Ungültige Zusatzrolle Personalverwaltung.' });
+    if (body.personnelManagement !== undefined && !isAdmin(user)) return sendJson(response, 403, { error: 'Nur die Administration darf die Zusatzrolle Personalverwaltung ändern.' });
+    if (!isAdmin(user) && (body.department === 'Klinikleitung'
+      || (person.department === 'Klinikleitung' && ['Beförderung', 'Ernennung', 'Versetzung', 'Entlassung'].includes(body.type)))) {
+      return sendJson(response, 403, { error: 'Nur die Administration darf die Zuordnung zur Klinikleitung ändern.' });
+    }
     if (body.type === 'Entlassung' && person.status === 'Ausgeschieden') {
       return sendJson(response, 400, { error: 'Diese Person wurde bereits entlassen.' });
     }
@@ -1500,6 +1541,7 @@ async function handleApi(request, response, url) {
         if (body.airRescueRole && !airRescueRoles.includes(body.airRescueRole)) return sendJson(response, 400, { error: 'Ungültige Zusatzrolle Luftrettung.' });
         updatedPerson.airRescueRole = String(body.airRescueRole || '');
       }
+      if (body.personnelManagement !== undefined) updatedPerson.personnelManagement = body.personnelManagement;
     }
     const note = requiredText(body.note, 'Begründung / Vermerk', 2000);
     if (body.type === 'Entlassung') updatedPerson.status = 'Ausgeschieden';
@@ -1518,21 +1560,21 @@ async function handleApi(request, response, url) {
   }
 
   if (route === '/api/users' && method === 'GET') {
-    if (user.role !== 'admin') return sendJson(response, 403, { error: 'Nur die Administration darf Benutzerkonten verwalten.' });
+    if (!isAdmin(user)) return sendJson(response, 403, { error: 'Nur die Administration darf Benutzerkonten verwalten.' });
     return sendJson(response, 200, store.users.map(publicUser));
   }
 
   if (route === '/api/users' && method === 'POST') {
-    if (user.role !== 'admin') return sendJson(response, 403, { error: 'Nur die Administration darf Benutzerkonten verwalten.' });
+    if (!isAdmin(user)) return sendJson(response, 403, { error: 'Nur die Administration darf Benutzerkonten verwalten.' });
     const body = await readBody(request);
     const username = requiredText(body.username, 'Benutzername', 40).toLowerCase();
     if (username.length < 3 || store.users.some((entry) => entry.username === username)) {
       return sendJson(response, 400, { error: 'Benutzername muss mindestens 3 Zeichen lang und eindeutig sein.' });
     }
     if (typeof body.password !== 'string' || body.password.length < 12) return sendJson(response, 400, { error: 'Das Passwort muss mindestens 12 Zeichen lang sein.' });
-    if (!['personal', 'klinik'].includes(body.role)) return sendJson(response, 400, { error: 'Ungültige Rolle.' });
+    if (body.role !== undefined && body.role !== 'klinik') return sendJson(response, 400, { error: 'Ungültige Rolle.' });
     const account = {
-      id: id(), username, displayName: requiredText(body.displayName, 'Anzeigename', 80), role: body.role,
+      id: id(), username, displayName: requiredText(body.displayName, 'Anzeigename', 80), role: 'klinik',
       ...hashPassword(body.password), createdAt: new Date().toISOString(),
     };
     store.users.push(account);

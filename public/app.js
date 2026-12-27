@@ -40,7 +40,7 @@ const state = {
   applicantAccesses: [],
 };
 
-const roleLabels = { admin: 'Klinikleitung', personal: 'Personalverwaltung', klinik: 'Klinikteam' };
+const roleLabels = { admin: 'Klinikleitung', klinik: 'Klinikteam' };
 const departments = [
   'Klinikleitung',
   'Ärztlicher Dienst',
@@ -291,17 +291,17 @@ for (const [category, names] of Object.entries(opReportTemplateCatalog)) {
   }
 }
 const navigation = [
-  { id: 'dashboard', label: 'Übersicht', symbol: 'ÜB', roles: ['admin', 'personal', 'klinik'] },
+  { id: 'dashboard', label: 'Übersicht', symbol: 'ÜB', roles: ['admin', 'klinik'] },
   { id: 'patients', label: 'Patienten', symbol: 'PA', roles: ['admin', 'klinik'] },
   { id: 'floorplan', label: 'Belegung', symbol: 'PL', roles: ['admin', 'klinik'] },
   { id: 'surgeries', label: 'OP-Plan', symbol: 'OP', roles: ['admin', 'klinik'] },
   { id: 'prearrivals', label: 'Voranmeldungen', symbol: 'RD', roles: ['admin', 'klinik'] },
   { id: 'consults', label: 'Konsile', symbol: 'KO', roles: ['klinik'], permission: 'canManageConsults' },
-  { id: 'applications', label: 'Bewerbungen', symbol: 'BW', roles: ['admin', 'personal'] },
+  { id: 'applications', label: 'Bewerbungen', symbol: 'BW', roles: ['admin', 'klinik'], permission: 'canManagePersonnel' },
   { id: 'requests', label: 'Anträge', symbol: 'AN', roles: ['admin', 'klinik'], permission: 'canManageRequests' },
-  { id: 'staff', label: 'Personal', symbol: 'PE', roles: ['admin', 'personal'] },
+  { id: 'staff', label: 'Personal', symbol: 'PE', roles: ['admin', 'klinik'], permission: 'canManagePersonnel' },
   { id: 'users', label: 'Benutzerkonten', symbol: 'BK', roles: ['admin'] },
-  { id: 'wiki', label: 'Medikamenten-Wiki', symbol: 'WI', roles: ['admin', 'personal', 'klinik'] },
+  { id: 'wiki', label: 'Medikamenten-Wiki', symbol: 'WI', roles: ['admin', 'klinik'] },
 ];
 const navigationSections = [
   { id: 'start', label: 'Arbeitsplatz', shortLabel: 'Start', items: ['dashboard'] },
@@ -311,7 +311,8 @@ const navigationSections = [
 ];
 function navigationForCurrentUser() {
   return navigation.filter((item) => item.roles.includes(state.user.role)
-    && (!item.permission || state.user[item.permission]));
+    && (!item.permission || state.user[item.permission]
+      || (item.permission === 'canManagePersonnel' && state.user.role === 'admin')));
 }
 
 function navigationSectionsForCurrentUser() {
@@ -324,6 +325,10 @@ function navigationSectionsForCurrentUser() {
 
 function canReviewPsychologicalRequests() {
   return Boolean(state.user?.canManageRequests);
+}
+
+function canManagePersonnel() {
+  return Boolean(state.user?.role === 'admin' || state.user?.canManagePersonnel);
 }
 
 function staffSpecializations(person) {
@@ -675,7 +680,7 @@ function dashboardView() {
   const recent = state.patients.flatMap((patient) => patient.events.map((event) => ({ ...event, name: patientDisplayName(patient) })))
     .sort((left, right) => new Date(right.at) - new Date(left.at)).slice(0, 5);
   const canMedical = ['admin', 'klinik'].includes(state.user.role);
-  const canPersonnel = ['admin', 'personal'].includes(state.user.role);
+  const canPersonnel = canManagePersonnel();
   const stats = [
     canMedical ? stat('Stationäre Patienten', activePatients.length) : '',
     canPersonnel ? stat('Offene Bewerbungen', pendingApplications.length, pendingApplications.length ? 'amber' : '') : '',
@@ -1016,7 +1021,7 @@ async function loadView(view = state.view) {
     if (view === 'dashboard') {
       const requests = [];
       if (['admin', 'klinik'].includes(state.user.role)) requests.push(api('/api/patients').then((data) => { state.patients = data; }), api('/api/prearrivals').then((data) => { state.prearrivals = data; }));
-      if (['admin', 'personal'].includes(state.user.role)) requests.push(api('/api/applications').then((data) => { state.applications = data; }), api('/api/staff').then((data) => { state.staff = data; }));
+      if (canManagePersonnel()) requests.push(api('/api/applications').then((data) => { state.applications = data; }), api('/api/staff').then((data) => { state.staff = data; }));
       if (canReviewPsychologicalRequests()) requests.push(api('/api/requests').then((data) => { state.requests = data; }));
       await Promise.all(requests);
     } else if (view === 'patients' || view === 'floorplan') {
@@ -1286,7 +1291,7 @@ function patientDocumentsMarkup(patient) {
   if (!documents.length) return `${actions}<div class="hint">Noch keine Dokumente in dieser Patientenakte.</div>`;
   return `${actions}<div class="patient-document-list">${documents.map((document) => {
     const canEdit = document.status === 'Entwurf' && !document.archivedAt && [document.createdByUserId, document.treatingDoctorUserId].includes(state.user.id);
-    const canApprove = document.status === 'Entwurf' && !document.archivedAt && state.user.role === 'klinik' && document.treatingDoctorUserId === state.user.id;
+    const canApprove = document.status === 'Entwurf' && !document.archivedAt && (state.user.role === 'klinik' || state.user.isClinicAccount) && document.treatingDoctorUserId === state.user.id;
     const canPrint = document.type === 'OP-Bericht' || document.status === 'Freigegeben' || (document.status === 'Archiviert' && document.statusBeforeArchive === 'Freigegeben');
     const deleteDate = document.archivedAt ? new Date(document.archivedAt) : null;
     if (deleteDate) deleteDate.setMonth(deleteDate.getMonth() + 4);
@@ -1447,7 +1452,12 @@ async function admissionForm() {
 function addStaffForm() {
   const allRoles = Object.values(departmentRoles).flat();
   const accountField = state.user.role === 'admin' ? staffAccountSelect() : '';
-  modal('Personal aufnehmen', `<form id="staff-form" class="form-grid">${field('Vollständiger Name', 'name', { required: true })}${field('Discord-Name', 'discord')}${field('Abteilung', 'department', { required: true, choices: departments })}${field('Position / Dienstgrad', 'role', { required: true, choices: allRoles })}<div id="staff-specialization-field" class="full" style="display:none">${specializationChoices()}</div>${field('Zusatzrolle Luftrettung', 'airRescueRole', { choices: airRescueRoles })}${accountField}<div class="form-actions"><span class="hint">Personalmaßnahmen werden in der Personalakte protokolliert.</span><button class="button" type="submit">Eintrag anlegen</button></div></form>`, true, 'Personalverwaltung');
+  const personnelRole = state.user.role === 'admin' ? personnelRoleField() : '';
+  modal('Personal aufnehmen', `<form id="staff-form" class="form-grid">${field('Vollständiger Name', 'name', { required: true })}${field('Discord-Name', 'discord')}${field('Abteilung', 'department', { required: true, choices: departments })}${field('Position / Dienstgrad', 'role', { required: true, choices: allRoles })}<div id="staff-specialization-field" class="full" style="display:none">${specializationChoices()}</div>${field('Zusatzrolle Luftrettung', 'airRescueRole', { choices: airRescueRoles })}${personnelRole}${accountField}<div class="form-actions"><span class="hint">Personalmaßnahmen werden in der Personalakte protokolliert.</span><button class="button" type="submit">Eintrag anlegen</button></div></form>`, true, 'Personalverwaltung');
+}
+
+function personnelRoleField(person = null) {
+  return `<div class="full"><label class="check-label"><input type="checkbox" name="personnelManagement" value="true" ${person?.personnelManagement ? 'checked' : ''}> Zusatzrolle Personalverwaltung</label></div>`;
 }
 
 function staffAccountSelect(person = null) {
@@ -1457,7 +1467,7 @@ function staffAccountSelect(person = null) {
 }
 
 function addUserForm() {
-  modal('Benutzerkonto anlegen', `<form id="user-form" class="inline-form">${field('Anzeigename', 'displayName', { required: true })}${field('Benutzername', 'username', { required: true })}${field('Startpasswort (mind. 12 Zeichen)', 'password', { required: true, type: 'password', min: 12 })}${field('Zugriffsbereich', 'role', { required: true, choices: ['klinik', 'personal'] })}<div class="hint">Das Startpasswort muss sicher übermittelt und nach der ersten Anmeldung geändert werden. Eine Passwortänderung in der Anwendung ist derzeit noch nicht enthalten.</div><div class="modal-actions"><button class="button" type="submit">Konto anlegen</button></div></form>`, true, 'Administration');
+  modal('Benutzerkonto anlegen', `<form id="user-form" class="inline-form">${field('Anzeigename', 'displayName', { required: true })}${field('Benutzername', 'username', { required: true })}${field('Startpasswort (mind. 12 Zeichen)', 'password', { required: true, type: 'password', min: 12 })}<div class="hint">Berechtigungen für Klinikleitung und Personalverwaltung werden über die verknüpfte Personalakte vergeben. Das Startpasswort muss sicher übermittelt werden; eine Passwortänderung in der Anwendung ist derzeit noch nicht enthalten.</div><div class="modal-actions"><button class="button" type="submit">Konto anlegen</button></div></form>`, true, 'Administration');
 }
 
 function staffDetail(person) {
@@ -1469,13 +1479,15 @@ function staffDetail(person) {
   const specializations = staffSpecializations(person);
   const specializationInfo = specializations.length ? `<div class="info-cell"><small>Fachrichtungen</small><strong>${escapeHtml(specializations.join(', '))}</strong></div>` : '';
   const airRescueInfo = person.airRescueRole ? `<div class="info-cell"><small>Luftrettung</small><strong>${escapeHtml(person.airRescueRole)}</strong></div>` : '';
+  const personnelInfo = person.personnelManagement ? '<div class="info-cell"><small>Zusatzrolle</small><strong>Personalverwaltung</strong></div>' : '';
+  const personnelRole = state.user.role === 'admin' ? personnelRoleField(person) : '';
   const accountInfo = person.userId
     ? `<div class="info-cell"><small>Benutzerkonto</small><strong>${escapeHtml(state.users.find((account) => account.id === person.userId)?.username || 'Verknüpft')}</strong></div>`
     : `<div class="info-cell"><small>Benutzerkonto</small><strong>${person.accountLinked ? 'Verknüpft' : 'Kein Konto verknüpft'}</strong></div>`;
   const accountLinkForm = state.user.role === 'admin'
     ? `<h3 class="section-title">Kontoverknüpfung</h3><form id="staff-account-form" class="inline-form" data-staff-id="${escapeHtml(person.id)}">${staffAccountSelect(person)}<button class="button small" type="submit">Zuordnung speichern</button></form>`
     : '';
-  modal(escapeHtml(person.name), `<div class="record-grid"><div class="info-cell"><small>Position</small><strong>${escapeHtml(person.role)}</strong></div><div class="info-cell"><small>Abteilung</small><strong>${escapeHtml(person.department)}</strong></div><div class="info-cell"><small>Status</small><strong>${escapeHtml(person.status)}</strong></div><div class="info-cell"><small>Discord</small><strong>${escapeHtml(person.discord || 'Nicht angegeben')}</strong></div>${specializationInfo}${airRescueInfo}${accountInfo}</div>${accountLinkForm}<h3 class="section-title">Maßnahme dokumentieren</h3><form id="staff-action-form" class="inline-form" data-staff-id="${person.id}">${field('Maßnahme', 'type', { required: true, choices: options })}<div id="staff-role-fields" class="record-grid" style="display:none">${field('Neue Abteilung', 'department', { value: person.department, choices: departments })}${field('Neue Position', 'role', { value: person.role, choices: roles })}<div id="staff-specialization-action-field" class="full" ${person.department === 'Ärztlicher Dienst' && specializationEligibleRoles.includes(person.role) ? '' : 'style="display:none"'}>${specializationChoices(person)}</div>${field('Zusatzrolle Luftrettung', 'airRescueRole', { value: person.airRescueRole || '', choices: airRescueRoles })}</div>${field('Begründung / Vermerk', 'note', { type: 'textarea', required: true, full: true })}<button class="button small" type="submit">Maßnahme protokollieren</button></form><h3 class="section-title">Personalhistorie</h3><div class="history-list">${history || '<div class="hint">Noch keine Personalmaßnahmen dokumentiert.</div>'}</div>`, false, 'Personalakte');
+  modal(escapeHtml(person.name), `<div class="record-grid"><div class="info-cell"><small>Position</small><strong>${escapeHtml(person.role)}</strong></div><div class="info-cell"><small>Abteilung</small><strong>${escapeHtml(person.department)}</strong></div><div class="info-cell"><small>Status</small><strong>${escapeHtml(person.status)}</strong></div><div class="info-cell"><small>Discord</small><strong>${escapeHtml(person.discord || 'Nicht angegeben')}</strong></div>${specializationInfo}${airRescueInfo}${personnelInfo}${accountInfo}</div>${accountLinkForm}<h3 class="section-title">Maßnahme dokumentieren</h3><form id="staff-action-form" class="inline-form" data-staff-id="${person.id}">${field('Maßnahme', 'type', { required: true, choices: options })}<div id="staff-role-fields" class="record-grid" style="display:none">${field('Neue Abteilung', 'department', { value: person.department, choices: departments })}${field('Neue Position', 'role', { value: person.role, choices: roles })}<div id="staff-specialization-action-field" class="full" ${person.department === 'Ärztlicher Dienst' && specializationEligibleRoles.includes(person.role) ? '' : 'style="display:none"'}>${specializationChoices(person)}</div>${field('Zusatzrolle Luftrettung', 'airRescueRole', { value: person.airRescueRole || '', choices: airRescueRoles })}${personnelRole}</div>${field('Begründung / Vermerk', 'note', { type: 'textarea', required: true, full: true })}<button class="button small" type="submit">Maßnahme protokollieren</button></form><h3 class="section-title">Personalhistorie</h3><div class="history-list">${history || '<div class="hint">Noch keine Personalmaßnahmen dokumentiert.</div>'}</div>`, false, 'Personalakte');
 }
 
 function managedSubmissionById(id) {
@@ -1501,6 +1513,9 @@ function formData(form) {
   const values = new FormData(form);
   const data = Object.fromEntries(values.entries());
   if (form.id === 'staff-form' || form.id === 'staff-action-form') data.specializations = values.getAll('specializations');
+  if ((form.id === 'staff-form' || form.id === 'staff-action-form') && form.querySelector?.('[name="personnelManagement"]')) {
+    data.personnelManagement = values.get('personnelManagement') === 'true';
+  }
   for (const [fieldName, value] of Object.entries(xABCDEFormValues(form))) {
     data[fieldName] = value;
     delete data[`${fieldName}Note`];

@@ -10,7 +10,7 @@ Voraussetzung: Node.js 20 oder neuer. Im Projektordner:
 npm start
 ```
 
-Danach `http://127.0.0.1:3000` öffnen. Über „Mitarbeiterbereich“ richtest du beim ersten Aufruf das Administrationskonto ein. Lege anschließend unter „Benutzer“ Konten mit den passenden Zugriffsbereichen an.
+Danach `http://127.0.0.1:3000` öffnen. Über „Mitarbeiterbereich“ richtest du beim ersten Aufruf das Administrationskonto ein. Lege anschließend unter „Benutzer“ Klinikzugänge an und verknüpfe diese mit den Personalakten.
 
 Wenn Neon eingerichtet ist, lädt `npm start` die ignorierte `.env.local` (bzw. `.env`) vor dem Serverstart. Die Dateien werden nicht ins Git-Repository oder Vercel-Deployment aufgenommen.
 
@@ -122,8 +122,8 @@ Für die Liora-Integration kann `report` als optionaler vollständiger Einsatzbe
 
 ## Bereiche und Rollen
 
-- **Administration:** Vollzugriff, Benutzerkontenverwaltung und die Möglichkeit, Konten in Personalakten ausdrücklich zuzuordnen. Eine Personalakte kann höchstens ein Konto erhalten; ein Konto kann höchstens einer Personalakte zugeordnet werden. Bestehende Datensätze werden nicht anhand gleicher Namen automatisch verbunden.
-- **Personalverwaltung:** Bewerbungen bearbeiten, intern notieren, Status und Gesprächstermine pflegen, im Bewerbungsportal antworten sowie Personalmaßnahmen dokumentieren.
+- **Administration:** Das ursprüngliche Administrationskonto und aktive Mitarbeitende der gesamten Abteilung Klinikleitung mit verknüpftem Konto haben Administratorrechte. Nur die Administration kann Konten zuordnen, die Zusatzrolle Personalverwaltung vergeben und die Zugehörigkeit zur Klinikleitung ändern. Eine Personalakte kann höchstens ein Konto erhalten; ein Konto kann höchstens einer Personalakte zugeordnet werden.
+- **Personalverwaltung:** Die Zusatzrolle in einer aktiven Personalakte schaltet für deren verknüpften Klinikzugang Bewerbungen und Personalverwaltung frei. Bisherige Personalverwaltungskonten werden zu Klinikzugängen; bei verknüpften Personalakten wird die Zusatzrolle übernommen, bei nicht verknüpften entfällt sie. Änderungen werden nach Neuladen des Portals in der Navigation sichtbar.
 - **Psychologie und Psychiatrie:** Anträge im eigenen Mitarbeiter-Reiter prüfen, intern notieren, den Status pflegen und über das geschützte Portal mit Antragstellenden schreiben.
 - **Klinikteam:** Patienten aufnehmen, Akten und Vitalwerte pflegen, Vitalverläufe einsehen, verlegen, Konsile anfragen, Operationen planen/dokumentieren und entlassen.
 - **Patientenakte:** Unter „Akte bearbeiten“ stehen Stammdaten, medizinische Angaben und Notfallkontakte. Vitalwerte und xABCDE werden über eigene Schaltflächen unter „Versorgung“ bearbeitet; die Rettungsdienstübergabe und ihr Protokoll bleiben erhalten.

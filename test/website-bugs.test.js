@@ -1,21 +1,22 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-async function fixture(t, seedStaff = []) {
+async function fixture(t, seedStaff = [], seedUsers = []) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ukf-website-test-'));
   await fs.mkdir(path.join(directory, 'public'));
   const source = await fs.readFile(path.join(__dirname, '..', 'server.js'), 'utf8');
   const serverPath = path.join(directory, 'server.js');
   await fs.writeFile(serverPath, source.replace("require('@neondatabase/serverless')", `require(${JSON.stringify(require.resolve('@neondatabase/serverless'))})`));
   await fs.copyFile(path.join(__dirname, '..', 'public', 'floorplans.json'), path.join(directory, 'public', 'floorplans.json'));
-  if (seedStaff.length) {
+  if (seedStaff.length || seedUsers.length) {
     await fs.mkdir(path.join(directory, 'data'));
     await fs.writeFile(path.join(directory, 'data', 'clinic.json'), JSON.stringify({
-      users: [], applications: [], patients: [], staff: seedStaff, prearrivals: [], sessions: [], consultDetails: {},
+      users: seedUsers, applications: [], patients: [], staff: seedStaff, prearrivals: [], sessions: [], consultDetails: {},
     }));
   }
   const environment = {};
@@ -46,9 +47,108 @@ async function fixture(t, seedStaff = []) {
     if (setCookie) cookie = setCookie.split(';')[0];
     return { status: response.status, body: await response.json() };
   }
-  assert.equal((await request('/api/setup', 'POST', { username: 'admin', displayName: 'Test', password: 'test-password-123' })).status, 201);
+  if (seedUsers.length) {
+    assert.equal((await request('/api/login', 'POST', { username: 'admin', password: 'test-password-123' })).status, 200);
+  } else {
+    assert.equal((await request('/api/setup', 'POST', { username: 'admin', displayName: 'Test', password: 'test-password-123' })).status, 201);
+  }
   return { request, directory };
 }
+
+test('Bestehende Personalkonten werden abhängig von der Personalverknüpfung umgestellt', async (t) => {
+  const salt = 'fictional-test-salt';
+  const hash = crypto.scryptSync('test-password-123', salt, 64).toString('hex');
+  const users = [
+    { id: 'admin', username: 'admin', displayName: 'Admin', role: 'admin', salt, hash },
+    { id: 'linked', username: 'linked', displayName: 'Linked', role: 'personal', salt, hash },
+    { id: 'unlinked', username: 'unlinked', displayName: 'Unlinked', role: 'personal', salt, hash },
+  ];
+  const staff = [{ id: 'profile', userId: 'linked', name: 'Linked', role: 'Pflegefachkraft',
+    department: 'Pflegedienst', status: 'Aktiv', actions: [] }];
+  const { request, directory } = await fixture(t, staff, users);
+  const persisted = JSON.parse(await fs.readFile(path.join(directory, 'data', 'clinic.json'), 'utf8'));
+  assert.equal(persisted.users.find((user) => user.id === 'linked').role, 'klinik');
+  assert.equal(persisted.users.find((user) => user.id === 'unlinked').role, 'klinik');
+  assert.equal(persisted.staff[0].personnelManagement, true);
+  let login = await request('/api/login', 'POST', { username: 'linked', password: 'test-password-123' });
+  assert.equal(login.body.user.canManagePersonnel, true);
+  assert.equal((await request('/api/applications')).status, 200);
+  login = await request('/api/login', 'POST', { username: 'unlinked', password: 'test-password-123' });
+  assert.equal(login.body.user.role, 'klinik');
+  assert.equal(login.body.user.canManagePersonnel, false);
+  assert.equal((await request('/api/applications')).status, 403);
+  assert.equal((await request('/api/patients')).status, 200);
+});
+
+test('Personalzusatzrolle und gesamte aktive Klinikleitung erhalten die richtigen Rechte', async (t) => {
+  const { request } = await fixture(t);
+  const account = async (username) => (await request('/api/users', 'POST', {
+    username, displayName: username, password: 'test-password-123',
+  })).body;
+  assert.equal((await request('/api/users', 'POST', {
+    username: 'oldrole', displayName: 'Test', password: 'test-password-123', role: 'personal',
+  })).status, 400);
+  const hr = await account('hrtest');
+  const profile = (await request('/api/staff', 'POST', {
+    name: 'Personal', department: 'Pflegedienst', role: 'Pflegefachkraft', userId: hr.id, personnelManagement: true,
+  })).body;
+  const leader = await account('leader');
+  const leaderProfile = (await request('/api/staff', 'POST', {
+    name: 'Leitung', department: 'Klinikleitung', role: 'Pflegedirektor/-in', userId: leader.id,
+  })).body;
+  const otherLeadershipRoles = ['Klinikleitung', 'Stellv. Klinikleitung', 'Ärztlicher Direktor/-in',
+    'Stellv. Ärztlicher Direktor/-in', 'Stellv. Pflegedirektor/-in'];
+  for (let index = 0; index < otherLeadershipRoles.length; index++) {
+    const user = await account(`leader${index}`);
+    assert.equal((await request('/api/staff', 'POST', {
+      name: 'Leitung', department: 'Klinikleitung', role: otherLeadershipRoles[index], userId: user.id,
+    })).status, 201);
+  }
+  const unlinked = await account('unlinked2');
+  assert.equal(unlinked.role, 'klinik');
+  let login = await request('/api/login', 'POST', { username: 'hrtest', password: 'test-password-123' });
+  assert.equal(login.body.user.role, 'klinik');
+  assert.equal(login.body.user.canManagePersonnel, true);
+  assert.equal((await request('/api/patients')).status, 200);
+  assert.equal((await request('/api/staff')).status, 200);
+  assert.equal((await request('/api/applications')).status, 200);
+  assert.equal((await request('/api/users')).status, 403);
+  assert.equal((await request('/api/staff', 'POST', {
+    name: 'Manipulation', department: 'Klinikleitung', role: 'Klinikleitung',
+  })).status, 403);
+  assert.equal((await request(`/api/staff/${profile.id}/actions`, 'POST', {
+    type: 'Versetzung', role: 'Klinikleitung', department: 'Klinikleitung', note: 'Test',
+  })).status, 403);
+  assert.equal((await request(`/api/staff/${profile.id}/actions`, 'POST', {
+    type: 'Ernennung', role: 'Pflegefachkraft', department: 'Pflegedienst', note: 'Test', personnelManagement: false,
+  })).status, 403);
+
+  login = await request('/api/login', 'POST', { username: 'leader', password: 'test-password-123' });
+  assert.equal(login.body.user.role, 'admin');
+  assert.equal(login.body.user.isClinicAccount, true);
+  assert.equal((await request('/api/users')).status, 200);
+  assert.equal((await request('/api/applications')).status, 200);
+  assert.equal((await request('/api/staff', 'POST', {
+    name: 'Neue Pflege', department: 'Pflegedienst', role: 'Pflegefachkraft', personnelManagement: true,
+  })).status, 201);
+  for (let index = 0; index < otherLeadershipRoles.length; index++) {
+    const otherLeader = await request('/api/login', 'POST', { username: `leader${index}`, password: 'test-password-123' });
+    assert.equal(otherLeader.body.user.role, 'admin');
+    assert.equal((await request('/api/users')).status, 200);
+  }
+  await request('/api/login', 'POST', { username: 'admin', password: 'test-password-123' });
+  assert.equal((await request(`/api/staff/${leaderProfile.id}/actions`, 'POST', { type: 'Entlassung', note: 'Test' })).status, 200);
+  assert.equal((await request(`/api/staff/${profile.id}/actions`, 'POST', { type: 'Entlassung', note: 'Test' })).status, 200);
+  login = await request('/api/login', 'POST', { username: 'leader', password: 'test-password-123' });
+  assert.equal(login.body.user.role, 'klinik');
+  assert.equal((await request('/api/users')).status, 403);
+  login = await request('/api/login', 'POST', { username: 'hrtest', password: 'test-password-123' });
+  assert.equal(login.body.user.canManagePersonnel, false);
+  assert.equal((await request('/api/staff')).status, 403);
+  login = await request('/api/login', 'POST', { username: 'admin', password: 'test-password-123' });
+  assert.equal(login.body.user.role, 'admin');
+  assert.equal((await request('/api/users')).status, 200);
+});
 
 test('Mehrere Fachrichtungen steuern Konsile, OP und Anträge und erhalten alte Einträge', async (t) => {
   const legacy = { id: 'legacy', name: 'Facharzt', department: 'Ärztlicher Dienst', role: 'Facharzt/-in',
