@@ -19,6 +19,7 @@ const state = {
   requests: [],
   consults: [],
   prearrivals: [],
+  rescue: { missions: [], vehicles: [] },
   staff: [],
   users: [],
   workflows: { tasks: [], handoffs: [], checklistTemplates: [], checklists: [], shifts: [], notifications: [], activity: [], staff: [] },
@@ -302,6 +303,7 @@ const navigation = [
   { id: 'floorplan', label: 'Belegung', symbol: 'PL', roles: ['admin', 'klinik'] },
   { id: 'surgeries', label: 'OP-Plan', symbol: 'OP', roles: ['admin', 'klinik'] },
   { id: 'prearrivals', label: 'Voranmeldungen', symbol: 'RD', roles: ['admin', 'klinik'] },
+  { id: 'rescue', label: 'Einsätze', symbol: 'LR', roles: ['admin', 'klinik'] },
   { id: 'consults', label: 'Konsile', symbol: 'KO', roles: ['klinik'], permission: 'canManageConsults' },
   { id: 'applications', label: 'Bewerbungen', symbol: 'BW', roles: ['admin', 'klinik'], permission: 'canManagePersonnel' },
   { id: 'requests', label: 'Anträge', symbol: 'AN', roles: ['admin', 'klinik'], permission: 'canManageRequests' },
@@ -312,7 +314,7 @@ const navigation = [
 ];
 const navigationSections = [
   { id: 'start', label: 'Arbeitsplatz', shortLabel: 'Start', items: ['dashboard', 'workflows'] },
-  { id: 'versorgung', label: 'Patientenversorgung', shortLabel: 'Versorgung', items: ['patients', 'floorplan', 'surgeries', 'prearrivals', 'consults'] },
+  { id: 'versorgung', label: 'Patientenversorgung', shortLabel: 'Versorgung', items: ['patients', 'floorplan', 'surgeries', 'prearrivals', 'rescue', 'consults'] },
   { id: 'verwaltung', label: 'Personal & Verwaltung', shortLabel: 'Verwaltung', items: ['applications', 'requests', 'staff', 'users'] },
   { id: 'wissen', label: 'Fachwissen', shortLabel: 'Wissen', items: ['wiki'] },
 ];
@@ -734,6 +736,7 @@ function dashboardView() {
     floorplan: 'Gebäude & Belegung',
     surgeries: 'Eingriffe',
     prearrivals: 'Rettungsdienst',
+    rescue: 'Einsatzstatus & Rettungsmittel',
     wiki: 'Medikamenten-Wiki',
     applications: 'Bewerbungen',
     requests: 'Antragsbearbeitung',
@@ -751,20 +754,44 @@ function dashboardView() {
 
 function patientTable(patients) {
   if (!patients.length) return '<div class="empty-state"><strong>Keine Patienten gefunden</strong>Ändere die Suche oder nimm einen neuen Patienten auf.</div>';
-  return `<div class="table-wrap"><table><thead><tr><th>Patient</th><th>Klasse</th><th>Zielbereich / Raum</th><th>Aufnahme</th><th>Status</th><th></th></tr></thead><tbody>${patients.map((patient) => {
+  return `<div class="table-wrap"><table><thead><tr><th>Patient / Fall</th><th>Klasse</th><th>Zielbereich / Raum</th><th>Nächster Schritt</th><th>Status</th><th></th></tr></thead><tbody>${patients.map((patient) => {
     const patientName = patientDisplayName(patient);
-    return `<tr><td><strong>${escapeHtml(patientName)}</strong><span class="subline">${patient.dob ? `Geb. ${formatDate(patient.dob)}` : patient.codename ? `Deckname: ${escapeHtml(patient.codename)}` : 'Geburtsdatum fehlt'}</span></td><td>${patient.triageCategory ? `<span class="badge alert">${escapeHtml(patient.triageCategory)}</span>` : '<span class="hint">Nicht gesetzt</span>'}</td><td>${escapeHtml(patient.station || 'Noch nicht zugewiesen')}<span class="subline">${patient.floor ? `${escapeHtml(patient.floor)} · ` : ''}${escapeHtml(patient.bed)}</span></td><td>${formatDate(patient.createdAt)}</td><td><span class="badge ${patient.status === 'Entlassen' ? 'warn' : ''}">${escapeHtml(patient.status)}</span></td><td><button class="table-action" type="button" data-open-patient="${patient.id}">Akte öffnen →</button></td></tr>`;
+    return `<tr><td><strong>${escapeHtml(patientName)}</strong><span class="subline">${escapeHtml(patient.caseId || 'Fall-ID fehlt')}</span></td><td>${patient.triageCategory ? `<span class="badge alert">${escapeHtml(patient.triageCategory)}</span>` : '<span class="hint">Nicht gesetzt</span>'}</td><td>${escapeHtml(patient.station || 'Noch nicht zugewiesen')}<span class="subline">${patient.floor ? `${escapeHtml(patient.floor)} · ` : ''}${escapeHtml(patient.bed)}</span></td><td>${escapeHtml(patient.coordination?.nextStep || 'Noch nicht festgelegt')}${patient.coordination?.dueAt ? `<span class="subline">Frist: ${formatDate(patient.coordination.dueAt, true)}</span>` : ''}</td><td><span class="badge ${patient.status === 'Entlassen' ? 'warn' : ''}">${escapeHtml(patient.status)}</span></td><td><button class="table-action" type="button" data-open-patient="${patient.id}">Akte öffnen →</button></td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 
 function patientsView() {
   const filtered = state.patients.filter((patient) => {
-    const matchesQuery = `${patient.firstName || ''} ${patient.lastName || ''} ${patient.codename || ''} ${patient.station} ${patient.bed}`.toLowerCase().includes(state.query.toLowerCase());
+    const matchesQuery = `${patient.caseId || ''} ${patient.firstName || ''} ${patient.lastName || ''} ${patient.codename || ''} ${patient.station} ${patient.bed} ${patient.coordination?.nextStep || ''}`.toLowerCase().includes(state.query.toLowerCase());
     return matchesQuery && (state.statusFilter === 'Alle' || patient.status === state.statusFilter);
   });
   return `${pageHeading('Versorgung', 'Patienten', 'Aufnahmen, Belegungen und Patientenakten.', button('Patient aufnehmen', 'admit-patient', '+'))}
     <div class="search-row"><input class="search-input" type="search" data-search placeholder="Nach Name, Station oder Bett suchen" value="${escapeHtml(state.query)}"><select class="filter-select" data-status-filter><option ${state.statusFilter === 'Alle' ? 'selected' : ''}>Alle</option><option ${state.statusFilter === 'Voranmeldung' ? 'selected' : ''}>Voranmeldung</option><option ${state.statusFilter === 'Stationär' ? 'selected' : ''}>Stationär</option><option ${state.statusFilter === 'Entlassen' ? 'selected' : ''}>Entlassen</option></select></div>
     ${patientTable(filtered)}`;
+}
+
+function rescueView() {
+  const { missions, vehicles } = state.rescue;
+  const availableVehicles = vehicles.filter((vehicle) => vehicle.status === 'Verfügbar');
+  const patients = state.patients.filter((patient) => patient.status !== 'Entlassen');
+  const missionRows = missions.length ? `<div class="table-wrap"><table><thead><tr><th>Einsatz</th><th>Fall</th><th>Rettungsmittel</th><th>Besatzung / Ziel</th><th>Status</th><th>Zeit</th><th></th></tr></thead><tbody>${missions.map((mission) => {
+    const timeline = ['Alarmiert', 'Ausgerückt', 'Vor Ort', 'Transport', 'Übergeben', 'Abgeschlossen'];
+    const nextStatus = ['Abgeschlossen', 'Abgebrochen'].includes(mission.status)
+      ? ''
+      : mission.kind === 'Rettungsdienst' && mission.prearrivalId && mission.status === 'Transport'
+        ? 'Übergeben'
+        : timeline[timeline.indexOf(mission.status) + 1] || '';
+    const timeHistory = (mission.timeline || []).slice().reverse().map((entry) => `${entry.status}: ${formatDate(entry.at, true)}`).join(' · ');
+    return `<tr><td><strong>${escapeHtml(mission.code)}</strong><span class="subline">${escapeHtml(mission.kind)}</span></td><td>${escapeHtml(mission.caseId || 'Noch nicht verknüpft')}</td><td>${escapeHtml(mission.vehicleLabel || 'Nicht zugeordnet')}</td><td>${escapeHtml([mission.crew, mission.destination].filter(Boolean).join(' · ') || 'Keine Details')}</td><td><span class="badge ${mission.status === 'Abgebrochen' ? 'alert' : mission.status === 'Abgeschlossen' ? '' : 'warn'}">${escapeHtml(mission.status)}</span><span class="subline mission-time-history">${escapeHtml(timeHistory)}</span></td><td>${formatDate(mission.updatedAt || mission.createdAt, true)}</td><td>${nextStatus ? `<button class="table-action" type="button" data-rescue-mission="${escapeHtml(mission.id)}" data-rescue-status="${escapeHtml(nextStatus)}">→ ${escapeHtml(nextStatus)}</button>` : ''}${!['Abgeschlossen', 'Abgebrochen'].includes(mission.status) ? `<button class="table-action danger-link" type="button" data-rescue-mission="${escapeHtml(mission.id)}" data-rescue-status="Abgebrochen">Abbrechen</button>` : ''}</td></tr>`;
+  }).join('')}</tbody></table></div>` : '<div class="empty-state"><strong>Noch keine Einsätze</strong>Lege einen Rettungsdienst- oder Luftrettungseinsatz an.</div>';
+  const vehicleRows = vehicles.length ? `<div class="table-wrap"><table><thead><tr><th>Funkrufname</th><th>Typ</th><th>Verfügbarkeit</th><th></th></tr></thead><tbody>${vehicles.map((vehicle) => `<tr><td><strong>${escapeHtml(vehicle.label)}</strong></td><td>${escapeHtml(vehicle.type)}</td><td><span class="badge ${vehicle.status === 'Einsatz' ? 'warn' : vehicle.status === 'Außer Dienst' ? 'alert' : ''}">${escapeHtml(vehicle.status)}</span></td><td>${vehicle.status !== 'Einsatz' ? `<button class="table-action" type="button" data-rescue-vehicle="${escapeHtml(vehicle.id)}" data-vehicle-status="${vehicle.status === 'Verfügbar' ? 'Außer Dienst' : 'Verfügbar'}">${vehicle.status === 'Verfügbar' ? 'Außer Dienst melden' : 'Verfügbar melden'}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state"><strong>Keine Rettungsmittel registriert</strong>Füge Fahrzeuge oder Luftrettungsmittel hinzu.</div>';
+  const vehicleChoices = availableVehicles.map((vehicle) => ({ value: vehicle.id, label: `${vehicle.label} · ${vehicle.type}` }));
+  const patientChoices = patients.map((patient) => ({ value: patient.id, label: `${patient.caseId} · ${patientDisplayName(patient)}` }));
+  return `${pageHeading('Rettungsdienst & Luftrettung', 'Einsatzübersicht', 'Einsatzstatus, Zeitpunkte und Verfügbarkeit der Rettungsmittel.')}
+    <div class="rescue-summary">${stat('Aktive Einsätze', missions.filter((mission) => !['Abgeschlossen', 'Abgebrochen'].includes(mission.status)).length, 'amber')}${stat('Verfügbare Rettungsmittel', availableVehicles.length)}${stat('Außer Dienst', vehicles.filter((vehicle) => vehicle.status === 'Außer Dienst').length, 'coral')}</div>
+    <section class="panel rescue-panel"><header class="panel-head"><h2>Einsatz anlegen</h2><small>Rettungsmittel wird bis zum Abschluss reserviert</small></header><div class="panel-body"><form id="rescue-mission-form" class="workflow-form">${field('Einsatzart', 'kind', { required: true, choices: ['Rettungsdienst', 'Luftrettung'] })}${field('Verfügbares Rettungsmittel', 'vehicleId', { required: true, choices: vehicleChoices })}${field('Patientenakte verknüpfen', 'patientId', { choices: patientChoices })}${field('Besatzung', 'crew', { maxLength: 200 })}${field('Ziel / Übergabeort', 'destination', { maxLength: 160 })}<button class="button small" type="submit" ${availableVehicles.length ? '' : 'disabled'}>Einsatz alarmieren</button></form></div></section>
+    <section class="panel rescue-panel"><header class="panel-head"><h2>Laufende und abgeschlossene Einsätze</h2><small>Chronologische Statusführung</small></header><div class="panel-body">${missionRows}</div></section>
+    <section class="panel rescue-panel"><header class="panel-head"><h2>Rettungsmittel</h2><small>Verfügbarkeit wird durch Einsätze verwaltet</small></header><div class="panel-body"><form id="rescue-vehicle-form" class="workflow-form">${field('Typ', 'type', { required: true, choices: ['RTW', 'NEF', 'KTW', 'RTH', 'ITH'] })}${field('Funkrufname', 'label', { required: true, maxLength: 80 })}<button class="button small" type="submit">Rettungsmittel hinzufügen</button></form>${vehicleRows}</div></section>`;
 }
 
 function roomOccupant(room) {
@@ -986,7 +1013,7 @@ function prearrivalsView() {
   const rows = state.prearrivals.length
     ? `<div class="table-wrap"><table><thead><tr><th>Patient</th><th>Rettungsmittel</th><th>Zielbereich</th><th>Übergabe</th><th>Status</th><th></th></tr></thead><tbody>${state.prearrivals.map((item) => {
         const identity = item.codename || [item.firstName, item.lastName].filter(Boolean).join(' ') || 'Unbekannter Patient';
-        return `<tr><td><strong>${escapeHtml(identity)}</strong><span class="subline">${escapeHtml(item.sender || 'Rettungsdienst')}</span></td><td>${escapeHtml(item.unit || 'Nicht angegeben')}</td><td>${escapeHtml(item.destination || 'Nicht angegeben')}</td><td>${formatDate(item.arrivalTime, true)}</td><td><select class="filter-select prearrival-status" data-prearrival-status="${item.id}">${statuses.map((status) => `<option ${item.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></td><td><button class="table-action" type="button" data-prearrival-detail="${item.id}">Details →</button>${item.patientId ? `<button class="table-action" type="button" data-open-patient="${escapeHtml(item.patientId)}">Akte öffnen →</button>` : ''}</td></tr>`;
+        return `<tr><td><strong>${escapeHtml(identity)}</strong><span class="subline">${escapeHtml(item.caseId || 'Fall-ID fehlt')} · ${escapeHtml(item.sender || 'Rettungsdienst')}</span></td><td>${escapeHtml(item.unit || 'Nicht angegeben')}</td><td>${escapeHtml(item.destination || 'Nicht angegeben')}</td><td>${formatDate(item.arrivalTime, true)}</td><td><select class="filter-select prearrival-status" data-prearrival-status="${item.id}">${statuses.map((status) => `<option ${item.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></td><td><button class="table-action" type="button" data-prearrival-detail="${item.id}">Details →</button>${item.patientId ? `<button class="table-action" type="button" data-open-patient="${escapeHtml(item.patientId)}">Akte öffnen →</button>` : ''}</td></tr>`;
       }).join('')}</tbody></table></div>`
     : '<div class="panel"><div class="empty-state"><strong>Keine Voranmeldungen vorhanden</strong>Eingehende Meldungen des Rettungsdienstes erscheinen hier.</div></div>';
   return `${pageHeading('Rettungsdienst', 'Voranmeldungen', 'Übergabeprotokolle aus der externen Rettungsdienst-Website.')}<div class="notice-strip" style="margin-bottom:14px">Neue Meldungen werden zusätzlich per konfiguriertem Discord-Webhook angekündigt.</div>${rows}`;
@@ -1006,7 +1033,7 @@ function prearrivalDetail(item) {
   const reportSection = item.report
     ? `<h3 class="section-title">Vollständiger Einsatzbericht</h3><div class="prearrival-full-report">${escapeHtml(item.report)}</div>`
     : '';
-  modal(identity, `<div class="record-grid"><div class="info-cell"><small>Status</small><strong>${escapeHtml(item.status)}</strong></div><div class="info-cell"><small>Rettungsmittel</small><strong>${escapeHtml(item.unit || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Melder/-in</small><strong>${escapeHtml(item.sender || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Kontakt</small><strong>${escapeHtml(item.contact || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Zielbereich</small><strong>${escapeHtml(item.destination || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Übergabezeit</small><strong>${formatDate(item.arrivalTime, true)}</strong></div><div class="info-cell"><small>Geschlecht</small><strong>${escapeHtml(item.gender || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Geburtsdatum / Alter</small><strong>${escapeHtml(age)}</strong></div></div><h3 class="section-title">Einsatz / Anamnese</h3><p>${escapeHtml(item.incident || 'Nicht angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Diagnose</h3><p>${escapeHtml(item.diagnosis || 'Nicht angegeben')}</p><h3 class="section-title">Maßnahmen</h3><p>${escapeHtml(item.interventions || 'Nicht angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Medikamente</h3><p>${escapeHtml(item.medications || 'Keine angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Allergien</h3><p>${escapeHtml(item.allergies || 'Nicht angegeben')}</p><h3 class="section-title">Vitalwerte</h3><div class="record-grid">${vitalItems}</div><h3 class="section-title">xABCDE</h3><div class="abcde-list">${assessment}</div><h3 class="section-title">Zusatznotiz</h3><p>${escapeHtml(item.note || 'Keine Zusatznotiz')}</p>${reportSection}`, false, 'Rettungsdienst-Voranmeldung');
+  modal(identity, `<div class="record-grid"><div class="info-cell"><small>Fall-ID</small><strong>${escapeHtml(item.caseId || 'Nicht zugeordnet')}</strong></div><div class="info-cell"><small>Status</small><strong>${escapeHtml(item.status)}</strong></div><div class="info-cell"><small>Rettungsmittel</small><strong>${escapeHtml(item.unit || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Melder/-in</small><strong>${escapeHtml(item.sender || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Kontakt</small><strong>${escapeHtml(item.contact || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Zielbereich</small><strong>${escapeHtml(item.destination || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Übergabezeit</small><strong>${formatDate(item.arrivalTime, true)}</strong></div><div class="info-cell"><small>Geschlecht</small><strong>${escapeHtml(item.gender || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Geburtsdatum / Alter</small><strong>${escapeHtml(age)}</strong></div></div><h3 class="section-title">Einsatz / Anamnese</h3><p>${escapeHtml(item.incident || 'Nicht angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Diagnose</h3><p>${escapeHtml(item.diagnosis || 'Nicht angegeben')}</p><h3 class="section-title">Maßnahmen</h3><p>${escapeHtml(item.interventions || 'Nicht angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Medikamente</h3><p>${escapeHtml(item.medications || 'Keine angegeben').replace(/\n/g, '<br>')}</p><h3 class="section-title">Allergien</h3><p>${escapeHtml(item.allergies || 'Nicht angegeben')}</p><h3 class="section-title">Vitalwerte</h3><div class="record-grid">${vitalItems}</div><h3 class="section-title">xABCDE</h3><div class="abcde-list">${assessment}</div><h3 class="section-title">Zusatznotiz</h3><p>${escapeHtml(item.note || 'Keine Zusatznotiz')}</p>${reportSection}`, false, 'Rettungsdienst-Voranmeldung');
 }
 
 function staffView() {
@@ -1085,7 +1112,7 @@ function render() {
     app.innerHTML = publicApplication();
     return;
   }
-  const content = ({ dashboard: dashboardView, patients: patientsView, floorplan: floorPlanView, surgeries: surgeriesView, wiki: wikiView, applications: applicationsView, requests: requestsView, consults: consultsView, prearrivals: prearrivalsView, staff: staffView, workflows: workflowsView, users: usersView }[state.view] || dashboardView)();
+  const content = ({ dashboard: dashboardView, patients: patientsView, floorplan: floorPlanView, surgeries: surgeriesView, wiki: wikiView, applications: applicationsView, requests: requestsView, consults: consultsView, prearrivals: prearrivalsView, rescue: rescueView, staff: staffView, workflows: workflowsView, users: usersView }[state.view] || dashboardView)();
   app.innerHTML = layout(content);
 }
 
@@ -1113,6 +1140,8 @@ async function loadView(view = state.view) {
       state.consults = await api('/api/consults');
     } else if (view === 'prearrivals') {
       [state.prearrivals, state.patients] = await Promise.all([api('/api/prearrivals'), api('/api/patients')]);
+    } else if (view === 'rescue') {
+      [state.rescue, state.patients] = await Promise.all([api('/api/rescue'), api('/api/patients')]);
     } else if (view === 'staff') {
       if (state.user.role === 'admin') {
         [state.staff, state.users] = await Promise.all([api('/api/staff'), api('/api/users')]);
@@ -1248,6 +1277,20 @@ function downloadRescueProtocol(patient) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function patientFlowMarkup(patient) {
+  const coordination = patient.coordination || {};
+  const missions = patient.rescueMissions || [];
+  const checklists = patient.checklists || [];
+  const hasOpenDischarge = checklists.some((checklist) => checklist.kind === 'discharge' && checklist.status !== 'Erledigt');
+  const missionMarkup = missions.length
+    ? `<div class="history-list">${missions.map((mission) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(mission.code)} · ${escapeHtml(mission.kind)} · ${escapeHtml(mission.status)}</strong><span>${escapeHtml(mission.vehicleLabel || 'Rettungsmittel unbekannt')}${mission.crew ? ` · ${escapeHtml(mission.crew)}` : ''}${mission.destination ? ` · Ziel: ${escapeHtml(mission.destination)}` : ''}</span><small>${(mission.timeline || []).slice().reverse().map((entry) => `${escapeHtml(entry.status)}: ${formatDate(entry.at, true)}`).join(' · ') || formatDate(mission.createdAt, true)}</small></div></div>`).join('')}</div>`
+    : '<div class="hint">Noch keine Rettungsdiensteinsätze mit diesem Fall verknüpft.</div>';
+  const checklistMarkup = checklists.length
+    ? checklists.map((checklist) => `<article class="patient-checklist"><header><strong>${escapeHtml(checklist.title)}</strong><span class="badge ${checklist.status === 'Erledigt' ? '' : 'warn'}">${escapeHtml(checklist.status)}</span></header><div class="patient-checklist-items">${checklist.items.map((item) => `<label class="patient-checklist-item"><input type="checkbox" data-patient-checklist="${escapeHtml(patient.id)}" data-checklist-id="${escapeHtml(checklist.id)}" data-checklist-item="${escapeHtml(item.id)}" ${item.done ? 'checked' : ''}><span>${escapeHtml(item.label)}</span></label>`).join('')}</div></article>`).join('')
+    : '<div class="hint">Noch keine Checkliste angelegt.</div>';
+  return `<h3 class="section-title">Fallkoordination</h3><div class="record-grid"><div class="info-cell"><small>Gemeinsame Fall-ID</small><strong>${escapeHtml(patient.caseId || 'Noch nicht vergeben')}</strong></div><div class="info-cell"><small>Fallverantwortung</small><strong>${escapeHtml(coordination.responsibleName || 'Noch nicht festgelegt')}</strong></div></div><form id="patient-coordination-form" class="workflow-form" data-patient-id="${escapeHtml(patient.id)}">${field('Fallverantwortliche Person', 'responsibleName', { value: coordination.responsibleName || '', maxLength: 120 })}${field('Frist für nächsten Schritt', 'dueAt', { type: 'datetime-local', value: toLocalDateTime(coordination.dueAt) })}${field('Nächster Schritt / Wiedervorlage', 'nextStep', { type: 'textarea', value: coordination.nextStep || '', full: true, maxLength: 500 })}<button class="button small" type="submit">Koordination speichern</button></form><h3 class="section-title">Verknüpfte Rettungseinsätze</h3>${missionMarkup}<h3 class="section-title">Aufnahme- und Entlassungschecklisten</h3>${checklistMarkup}${patient.status === 'Stationär' && !hasOpenDischarge ? `<button class="button small secondary" type="button" data-patient-checklist-start="${escapeHtml(patient.id)}">Entlassungs-Checkliste starten</button>` : ''}`;
+}
+
 function patientDetail(patient) {
   state.activePatient = patient.id;
   const events = [...(patient.events || [])].sort((left, right) => new Date(right.at) - new Date(left.at));
@@ -1268,6 +1311,7 @@ function patientDetail(patient) {
   const admissionContext = patient.admissionReason ? `<div class="admission-reason">${escapeHtml(patient.admissionReason)}</div>` : '<div class="hint">Kein Aufnahmegrund dokumentiert.</div>';
   const content = `<div class="record-grid"><div class="info-cell"><small>Aufenthalt</small><strong>${escapeHtml(location)}</strong></div><div class="info-cell"><small>Status</small><strong>${escapeHtml(patient.status)}${patient.dischargedAt ? ` · ${formatDate(patient.dischargedAt)}` : ''}</strong></div></div>${triageBanner}${allergy}<h3 class="section-title">Aufnahmegrund</h3>${admissionContext}<h3 class="section-title">Diagnosen und Verdachtsdiagnosen</h3><div class="history-list">${diagnoses}</div><button class="button small secondary" type="button" data-action="add-diagnosis">Diagnose dokumentieren</button><h3 class="section-title">Vitalwerte</h3>${medicalItems}<button class="button small secondary" type="button" data-action="add-vitals">Neue Vitalmessung erfassen</button><h3 class="section-title">Vitalverlauf</h3>${vitalTrend}<h3 class="section-title">Notfallkontakte und Angehörige</h3><div class="record-grid"><div class="info-cell"><small>Kontaktperson</small><strong>${escapeHtml(patient.emergencyName || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Beziehung und Telefon</small><strong>${escapeHtml([patient.emergencyRelation, patient.emergencyPhone].filter(Boolean).join(' · ') || 'Nicht angegeben')}</strong></div></div><div class="modal-actions">${patient.status === 'Stationär' ? `<button class="button small" type="button" data-patient-action="transfer">Verlegen</button><button class="button small secondary" type="button" data-patient-action="consult">Konsil anfragen</button><button class="button small secondary" type="button" data-patient-action="surgery">OP planen</button><button class="button small danger" type="button" data-patient-action="discharge">Entlassen</button>` : ''}<button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div><h3 class="section-title">Akte bearbeiten</h3>${editForm}<h3 class="section-title">Konsile</h3><div class="history-list">${consults}</div><h3 class="section-title">Operationen</h3><div class="history-list">${surgeries}</div><h3 class="section-title">Dokumente</h3>${documents}<h3 class="section-title">Akte · Verlauf</h3><div class="history-list">${events.map((event) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(event.type)}</strong><span>${escapeHtml(event.text)}</span><small>${formatDate(event.at, true)}</small></div></div>`).join('')}</div>`;
   const rescueSection = `<h3 class="section-title">xABCDE</h3>${rescueProtocolMarkup(patient)}`;
+  const patientFlow = patientFlowMarkup(patient);
   const prearrivalNotice = patient.prearrivalId
     ? `<div class="notice-strip">Aus Rettungsdienst-Voranmeldung erstellt.${patient.status === 'Voranmeldung' ? ' Bettzuweisung steht aus.' : ''} <button class="table-action" type="button" data-prearrival-detail="${escapeHtml(patient.prearrivalId)}">Voranmeldung öffnen →</button></div><div class="record-grid"><div class="info-cell"><small>Gemeldete Diagnose</small><strong>${escapeHtml(patient.prearrivalDiagnosis || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Gemeldete Medikamente</small><strong>${escapeHtml(patient.prearrivalMedications || 'Nicht angegeben')}</strong></div></div>`
     : '';
@@ -1276,13 +1320,15 @@ function patientDetail(patient) {
     : '';
   const contentWithRescue = `${prearrivalNotice}${assignment}${content
     .replace('<div class="modal-actions">', '<h3 class="section-title">Versorgungsaktionen</h3><div class="modal-actions">')
-    .replace('<h3 class="section-title">Notfallkontakte und Angehörige</h3>', `${rescueSection}<h3 class="section-title">Notfallkontakte und Angehörige</h3>`)}`;
+    .replace('<h3 class="section-title">Notfallkontakte und Angehörige</h3>', `${rescueSection}<h3 class="section-title">Notfallkontakte und Angehörige</h3>`)
+    .replace('<h3 class="section-title">Aufnahmegrund</h3>', `${patientFlow}<h3 class="section-title">Aufnahmegrund</h3>`)}`;
   const patientSections = contentWithRescue.split(/(?=<h3 class="section-title">)/);
   const patientTabs = [
     { id: 'uebersicht', label: 'Übersicht', sections: ['Aufnahmegrund', 'Diagnosen und Verdachtsdiagnosen'] },
     { id: 'versorgung', label: 'Versorgung', sections: ['Vitalwerte', 'Vitalverlauf', 'xABCDE', 'Versorgungsaktionen'] },
     { id: 'kontakte', label: 'Kontakte', sections: ['Notfallkontakte und Angehörige'] },
     { id: 'bearbeiten', label: 'Akte bearbeiten', sections: ['Akte bearbeiten'] },
+    { id: 'fall', label: 'Fall & Einsatz', sections: ['Fallkoordination', 'Verknüpfte Rettungseinsätze', 'Aufnahme- und Entlassungschecklisten'] },
     { id: 'verlauf', label: 'Verlauf & Dokumente', sections: ['Konsile', 'Operationen', 'Dokumente', 'Akte · Verlauf'] },
   ];
   const activeTab = patientTabs.some((tab) => tab.id === state.patientDetailTab) ? state.patientDetailTab : 'uebersicht';
@@ -1896,6 +1942,20 @@ async function submitForm(form) {
     await api('/api/workflows/shifts', { method: 'POST', body: data });
     await loadView('workflows');
     showToast('Dienst wurde eingetragen.');
+  } else if (form.id === 'patient-coordination-form') {
+    const updated = await api(`/api/patients/${form.dataset.patientId}/coordination`, { method: 'PATCH', body: data });
+    state.patients = state.patients.map((item) => item.id === updated.id ? updated : item);
+    render();
+    patientDetail(updated);
+    showToast('Fallkoordination wurde gespeichert.');
+  } else if (form.id === 'rescue-mission-form') {
+    await api('/api/rescue/missions', { method: 'POST', body: data });
+    await loadView('rescue');
+    showToast('Rettungseinsatz wurde alarmiert.');
+  } else if (form.id === 'rescue-vehicle-form') {
+    await api('/api/rescue/vehicles', { method: 'POST', body: data });
+    await loadView('rescue');
+    showToast('Rettungsmittel wurde registriert.');
   }
 }
 
@@ -1937,6 +1997,39 @@ app.addEventListener('click', async (event) => {
         showToast('Benachrichtigung als gelesen markiert.');
       }
       await loadView('workflows');
+    } catch (error) { showToast(error.message, true); }
+    return;
+  }
+  const patientChecklistStart = event.target.closest('[data-patient-checklist-start]');
+  if (patientChecklistStart) {
+    try {
+      const updated = await api(`/api/patients/${encodeURIComponent(patientChecklistStart.dataset.patientChecklistStart)}/checklists`, { method: 'POST', body: { kind: 'discharge' } });
+      state.patients = state.patients.map((item) => item.id === updated.id ? updated : item);
+      render();
+      patientDetail(updated);
+      showToast('Entlassungs-Checkliste wurde gestartet.');
+    } catch (error) { showToast(error.message, true); }
+    return;
+  }
+  const rescueMissionAction = event.target.closest('[data-rescue-mission]');
+  if (rescueMissionAction) {
+    try {
+      await api(`/api/rescue/missions/${encodeURIComponent(rescueMissionAction.dataset.rescueMission)}`, {
+        method: 'PATCH', body: { status: rescueMissionAction.dataset.rescueStatus },
+      });
+      await loadView('rescue');
+      showToast(`Einsatzstatus: ${rescueMissionAction.dataset.rescueStatus}.`);
+    } catch (error) { showToast(error.message, true); }
+    return;
+  }
+  const rescueVehicleAction = event.target.closest('[data-rescue-vehicle]');
+  if (rescueVehicleAction) {
+    try {
+      await api(`/api/rescue/vehicles/${encodeURIComponent(rescueVehicleAction.dataset.rescueVehicle)}`, {
+        method: 'PATCH', body: { status: rescueVehicleAction.dataset.vehicleStatus },
+      });
+      await loadView('rescue');
+      showToast('Rettungsmittelstatus wurde aktualisiert.');
     } catch (error) { showToast(error.message, true); }
     return;
   }
@@ -2275,6 +2368,27 @@ app.addEventListener('submit', async (event) => {
 });
 
 app.addEventListener('change', async (event) => {
+  const patientChecklistControl = event.target.closest('[data-patient-checklist]');
+  if (patientChecklistControl) {
+    const patientId = patientChecklistControl.dataset.patientChecklist;
+    const patient = state.patients.find((item) => item.id === patientId);
+    const checklist = patient?.checklists?.find((item) => item.id === patientChecklistControl.dataset.checklistId);
+    const checklistItem = checklist?.items.find((item) => item.id === patientChecklistControl.dataset.checklistItem);
+    if (!patient || !checklistItem) return;
+    try {
+      const updated = await api(`/api/patients/${encodeURIComponent(patientId)}/checklists/${encodeURIComponent(checklist.id)}/items/${encodeURIComponent(checklistItem.id)}`, {
+        method: 'PATCH', body: { done: patientChecklistControl.checked },
+      });
+      state.patients = state.patients.map((item) => item.id === updated.id ? updated : item);
+      render();
+      patientDetail(updated);
+      showToast('Checklistenstatus wurde gespeichert.');
+    } catch (error) {
+      patientChecklistControl.checked = checklistItem.done;
+      showToast(error.message, true);
+    }
+    return;
+  }
   const taskStatusControl = event.target.closest('[data-workflow-task-status]');
   if (taskStatusControl) {
     const task = state.workflows.tasks.find((item) => item.id === taskStatusControl.dataset.workflowTaskStatus);

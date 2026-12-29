@@ -357,6 +357,13 @@ test('Übermittlung speichert den vollständigen Bericht und stellt den Status f
   });
   assert.equal(rejectedAfterAdmission.status, 409);
   assert.equal((await statusRequest()).body.status, 'In Bearbeitung');
+  const accepted = await request(base, `/api/prearrivals/${created.body.id}`, {
+    method: 'PATCH', cookie, body: { status: 'Übernommen' },
+  });
+  assert.equal(accepted.status, 200);
+  const rescue = await request(base, '/api/rescue', { cookie });
+  assert.equal(rescue.body.missions.find((mission) => mission.prearrivalId === created.body.id).status, 'Übergeben');
+  assert.equal((await statusRequest()).body.status, 'Übernommen');
 });
 
 test('Voranmeldung erstellt genau eine Akte ohne Bett und erlaubt spätere Aufnahme', async (t) => {
@@ -382,6 +389,8 @@ test('Voranmeldung erstellt genau eine Akte ohne Bett und erlaubt spätere Aufna
   assert.equal(retry.status, 200);
   assert.equal(retry.body.duplicate, true);
   assert.equal(retry.body.patientId, created.body.patientId);
+  assert.equal(retry.body.caseId, created.body.caseId);
+  assert.equal(retry.body.missionId, created.body.missionId);
   assert.equal((await post({ ...payload, incident: 'anders' })).status, 409);
 
   const patients = await request(base, '/api/patients', { cookie });
@@ -390,6 +399,10 @@ test('Voranmeldung erstellt genau eine Akte ohne Bett und erlaubt spätere Aufna
   assert.equal(prearrivals.body.length, 1);
   const patient = patients.body[0];
   assert.equal(patient.status, 'Voranmeldung');
+  assert.match(patient.caseId, /^UKF-[A-F0-9]{8}$/);
+  assert.equal(prearrivals.body[0].caseId, patient.caseId);
+  assert.equal(patient.rescueMissions.length, 1);
+  assert.equal(patient.rescueMissions[0].id, created.body.missionId);
   assert.equal(patient.codename, 'Unbekannter Patient');
   assert.equal(patient.estimatedAge, null);
   assert.equal(patient.roomId, '');
@@ -410,6 +423,7 @@ test('Voranmeldung erstellt genau eine Akte ohne Bett und erlaubt spätere Aufna
   assert.equal(transfer.status, 200);
   assert.equal(transfer.body.status, 'Stationär');
   assert.equal(transfer.body.bedId, '7-1');
+  assert.equal(transfer.body.checklists.filter((checklist) => checklist.kind === 'admission').length, 1);
   assert.equal((await post(payload)).body.patientId, patient.id);
   assert.equal((await request(base, '/api/patients', { cookie })).body.length, 1);
   const second = await post({ externalId: 'case-2', firstName: 'Alex' });
@@ -420,6 +434,99 @@ test('Voranmeldung erstellt genau eine Akte ohne Bett und erlaubt spätere Aufna
   assert.equal(occupied.status, 409);
   const after = await request(base, '/api/patients', { cookie });
   assert.equal(after.body.find((item) => item.id === second.body.patientId).status, 'Voranmeldung');
+});
+
+test('Fallkoordination, Patientenchecklisten und Rettungseinsätze bleiben konsistent', async (t) => {
+  const { base } = await fixture(t, 'fictional-test-key');
+  const setup = await request(base, '/api/setup', {
+    method: 'POST', body: { username: 'admin', displayName: 'Test', password: 'test-password-123' },
+  });
+  const cookie = setup.headers.get('set-cookie').split(';')[0];
+  const prearrival = await request(base, '/api/prearrivals', {
+    method: 'POST', key: 'fictional-test-key', body: { externalId: 'workflow-case', firstName: 'Test', lastName: 'Patient' },
+  });
+  const patientId = prearrival.body.patientId;
+  assert.equal((await request(base, '/api/patients', { cookie })).body[0].checklists.length, 0);
+
+  const transfer = await request(base, `/api/patients/${patientId}/actions`, {
+    method: 'PATCH', cookie, body: { type: 'transfer', destinationCategory: 'Schockraum', roomId: '7', bedId: '7-1' },
+  });
+  assert.equal(transfer.status, 200);
+  const admissionChecklist = transfer.body.checklists.find((checklist) => checklist.kind === 'admission');
+  assert.ok(admissionChecklist);
+
+  const invalidDate = await request(base, `/api/patients/${patientId}/coordination`, {
+    method: 'PATCH', cookie, body: { responsibleName: 'Team', nextStep: 'Prüfung', dueAt: '2027-02-31T10:00' },
+  });
+  assert.equal(invalidDate.status, 400);
+  const coordination = await request(base, `/api/patients/${patientId}/coordination`, {
+    method: 'PATCH', cookie, body: { responsibleName: 'Team', nextStep: 'Übergabe prüfen', dueAt: '2027-03-01T10:00' },
+  });
+  assert.equal(coordination.status, 200);
+  assert.equal(coordination.body.coordination.responsibleName, 'Team');
+  assert.equal(coordination.body.coordination.nextStep, 'Übergabe prüfen');
+
+  for (const item of admissionChecklist.items) {
+    const updated = await request(base, `/api/patients/${patientId}/checklists/${admissionChecklist.id}/items/${item.id}`, {
+      method: 'PATCH', cookie, body: { done: true },
+    });
+    assert.equal(updated.status, 200);
+    if (item === admissionChecklist.items.at(-1)) {
+      assert.equal(updated.body.checklists.find((checklist) => checklist.id === admissionChecklist.id).status, 'Erledigt');
+    }
+  }
+  const discharge = await request(base, `/api/patients/${patientId}/checklists`, {
+    method: 'POST', cookie, body: { kind: 'discharge' },
+  });
+  assert.equal(discharge.status, 201);
+  assert.equal(discharge.body.checklists.find((checklist) => checklist.kind === 'discharge').status, 'Offen');
+  assert.equal((await request(base, `/api/patients/${patientId}/checklists`, {
+    method: 'POST', cookie, body: { kind: 'discharge' },
+  })).status, 409);
+
+  const vehicle = await request(base, '/api/rescue/vehicles', { method: 'POST', cookie, body: { type: 'RTW', label: 'RTW Test' } });
+  assert.equal(vehicle.status, 201);
+  const mission = await request(base, '/api/rescue/missions', {
+    method: 'POST', cookie, body: { kind: 'Rettungsdienst', vehicleId: vehicle.body.id, patientId, crew: 'Team' },
+  });
+  assert.equal(mission.status, 201);
+  assert.equal(mission.body.caseId, coordination.body.caseId);
+  assert.equal((await request(base, `/api/rescue/vehicles/${vehicle.body.id}`, {
+    method: 'PATCH', cookie, body: { status: 'Außer Dienst' },
+  })).status, 409);
+  const groundVehicle = await request(base, '/api/rescue/vehicles', { method: 'POST', cookie, body: { type: 'RTW', label: 'RTW Zweitfahrzeug' } });
+  assert.equal((await request(base, '/api/rescue/missions', {
+    method: 'POST', cookie, body: { kind: 'Luftrettung', vehicleId: groundVehicle.body.id },
+  })).status, 400);
+  assert.equal((await request(base, '/api/rescue/missions', {
+    method: 'POST', cookie, body: { kind: 'Rettungsdienst', vehicleId: vehicle.body.id },
+  })).status, 409);
+  assert.equal((await request(base, `/api/rescue/missions/${mission.body.id}`, {
+    method: 'PATCH', cookie, body: { status: 'Transport' },
+  })).status, 409);
+
+  let finalStatus;
+  for (const status of ['Ausgerückt', 'Vor Ort', 'Transport', 'Übergeben', 'Abgeschlossen']) {
+    const update = await request(base, `/api/rescue/missions/${mission.body.id}`, { method: 'PATCH', cookie, body: { status } });
+    assert.equal(update.status, 200);
+    finalStatus = update.body.status;
+  }
+  assert.equal(finalStatus, 'Abgeschlossen');
+  const board = await request(base, '/api/rescue', { cookie });
+  assert.equal(board.body.vehicles.find((item) => item.id === vehicle.body.id).status, 'Verfügbar');
+  assert.equal(board.body.missions.find((item) => item.id === mission.body.id).caseId, coordination.body.caseId);
+
+  const airVehicle = await request(base, '/api/rescue/vehicles', { method: 'POST', cookie, body: { type: 'RTH', label: 'RTH Test' } });
+  const airMission = await request(base, '/api/rescue/missions', {
+    method: 'POST', cookie, body: { kind: 'Luftrettung', vehicleId: airVehicle.body.id },
+  });
+  assert.equal(airMission.status, 201);
+  assert.equal(airMission.body.kind, 'Luftrettung');
+  assert.equal((await request(base, `/api/rescue/missions/${airMission.body.id}`, {
+    method: 'PATCH', cookie, body: { status: 'Abgebrochen' },
+  })).status, 200);
+  const afterCancellation = await request(base, '/api/rescue', { cookie });
+  assert.equal(afterCancellation.body.vehicles.find((item) => item.id === airVehicle.body.id).status, 'Verfügbar');
 });
 
 test('Manuelle Patientenaufnahme speichert xABCDE getrennt von Vitalwerten ohne Übergabeanhang', async (t) => {

@@ -51,6 +51,18 @@ const medicalSpecializations = [
   'Palliativmedizin', 'Psychologie und Psychiatrie',
 ];
 const requestManagementSpecialization = 'Psychologie und Psychiatrie';
+const rescueVehicleTypes = ['RTW', 'NEF', 'KTW', 'RTH', 'ITH'];
+const rescueMissionStatuses = ['Alarmiert', 'Ausgerückt', 'Vor Ort', 'Transport', 'Übergeben', 'Abgeschlossen', 'Abgebrochen'];
+const patientChecklistDefinitions = Object.freeze({
+  admission: {
+    title: 'Aufnahme-Checkliste',
+    items: ['Aufnahmegrund und Übergabe geprüft', 'Patientenklasse dokumentiert', 'Zielbereich und Bett zugewiesen', 'Zuständiges Behandlungsteam festgelegt'],
+  },
+  discharge: {
+    title: 'Entlassungs-Checkliste',
+    items: ['Entlassungsentscheidung dokumentiert', 'Entlassungsbrief erstellt', 'Freigabe durch behandelnden Arzt geprüft', 'Empfehlungen und Übergabe dokumentiert'],
+  },
+});
 const specializationEligibleRoles = ['Chefarzt/-in', 'Stellv. Chefarzt/-in', 'Oberarzt/-in', 'Facharzt/-in'];
 const discordChannels = Object.freeze({
   applications: '1586083689865936916',
@@ -80,6 +92,24 @@ function id() {
   return crypto.randomUUID();
 }
 
+function newCaseId() {
+  let caseId;
+  do {
+    caseId = `UKF-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  } while (store.patients.some((patient) => patient.caseId === caseId)
+    || store.rescueMissions.some((mission) => mission.caseId === caseId));
+  return caseId;
+}
+
+function createPatientChecklist(kind, createdBy) {
+  const definition = patientChecklistDefinitions[kind];
+  return {
+    id: id(), kind, title: definition.title, status: 'Offen',
+    items: definition.items.map((label) => ({ id: id(), label, done: false })),
+    createdBy, createdAt: new Date().toISOString(),
+  };
+}
+
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
   return { salt, hash };
@@ -96,12 +126,24 @@ function emptyStore() {
     users: [], applicantUsers: [], applicantSessions: [], applications: [], patients: [], staff: [],
     prearrivals: [], sessions: [], consultDetails: {}, workflowTasks: [], workflowHandoffs: [],
     workflowChecklistTemplates: [], workflowChecklists: [], workflowShifts: [], workflowNotifications: [], workflowActivity: [],
+    rescueMissions: [], rescueVehicles: [],
   };
 }
 
 function ensureWorkflowStore() {
   let migrated = false;
   for (const key of ['workflowTasks', 'workflowHandoffs', 'workflowChecklistTemplates', 'workflowChecklists', 'workflowShifts', 'workflowNotifications', 'workflowActivity']) {
+    if (!Array.isArray(store[key])) {
+      store[key] = [];
+      migrated = true;
+    }
+  }
+  return migrated;
+}
+
+function ensureRescueStore() {
+  let migrated = false;
+  for (const key of ['rescueMissions', 'rescueVehicles']) {
     if (!Array.isArray(store[key])) {
       store[key] = [];
       migrated = true;
@@ -181,6 +223,7 @@ async function loadStore() {
   }
   let migrated = false;
   if (ensureWorkflowStore()) migrated = true;
+  if (ensureRescueStore()) migrated = true;
   if (!Array.isArray(store.prearrivals)) { store.prearrivals = []; migrated = true; }
   if (!Array.isArray(store.sessions)) { store.sessions = []; migrated = true; }
   if (!store.consultDetails || typeof store.consultDetails !== 'object' || Array.isArray(store.consultDetails)) {
@@ -197,6 +240,17 @@ async function loadStore() {
   }
   if (!databasePool && migratePersonnelAccounts()) migrated = true;
   for (const patient of store.patients) {
+    if (typeof patient.caseId !== 'string' || !patient.caseId) { patient.caseId = newCaseId(); migrated = true; }
+    if (!Array.isArray(patient.rescueMissionIds)) { patient.rescueMissionIds = []; migrated = true; }
+    if (!Array.isArray(patient.checklists)) { patient.checklists = []; migrated = true; }
+    if (!patient.coordination || typeof patient.coordination !== 'object') {
+      patient.coordination = { responsibleUserId: '', responsibleName: '', nextStep: '', dueAt: '' };
+      migrated = true;
+    }
+    if (patient.status === 'Stationär' && !patient.checklists.some((checklist) => checklist.kind === 'admission')) {
+      patient.checklists.push(createPatientChecklist('admission', 'Systemmigration'));
+      migrated = true;
+    }
     if (!['SKI', 'SKII', 'SKIII', 'SKIV'].includes(patient.triageCategory)) { patient.triageCategory = ''; migrated = true; }
     if (!Array.isArray(patient.vitalsHistory)) { patient.vitalsHistory = []; migrated = true; }
     if (!Array.isArray(patient.documents)) { patient.documents = []; migrated = true; }
@@ -207,6 +261,35 @@ async function loadStore() {
       if (typeof patient.rescueProtocol[section] !== 'string') { patient.rescueProtocol[section] = ''; migrated = true; }
     }
     if (!patient.rescueHandoff || typeof patient.rescueHandoff !== 'object') { patient.rescueHandoff = { enabled: false }; migrated = true; }
+  }
+  for (const prearrival of store.prearrivals) {
+    const patient = store.patients.find((item) => item.id === prearrival.patientId || item.prearrivalId === prearrival.id);
+    if (patient && prearrival.caseId !== patient.caseId) { prearrival.caseId = patient.caseId; migrated = true; }
+    const existingMission = store.rescueMissions.find((mission) => mission.prearrivalId === prearrival.id);
+    if (!existingMission && patient) {
+      const createdAt = prearrival.createdAt || new Date().toISOString();
+      const mission = {
+        id: id(), code: `RD-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+        kind: 'Rettungsdienst', caseId: patient.caseId, prearrivalId: prearrival.id, patientId: patient.id,
+        vehicleId: '', vehicleLabel: prearrival.unit || 'Rettungsmittel unbekannt', crew: prearrival.sender || '',
+        destination: prearrival.destination || '', status: 'Transport', createdBy: 'Rettungsdienst-Voranmeldung',
+        createdAt, updatedAt: createdAt, timestamps: { Transport: createdAt },
+        timeline: [{ status: 'Transport', by: 'Rettungsdienst-Voranmeldung', at: createdAt }],
+      };
+      store.rescueMissions.unshift(mission);
+      if (!patient.rescueMissionIds.includes(mission.id)) patient.rescueMissionIds.push(mission.id);
+      migrated = true;
+    } else if (existingMission && patient) {
+      if (existingMission.caseId !== patient.caseId) { existingMission.caseId = patient.caseId; migrated = true; }
+      if (existingMission.patientId !== patient.id) { existingMission.patientId = patient.id; migrated = true; }
+      if (!patient.rescueMissionIds.includes(existingMission.id)) { patient.rescueMissionIds.push(existingMission.id); migrated = true; }
+    }
+  }
+  for (const mission of store.rescueMissions) {
+    if (!mission.patientId) continue;
+    const patient = store.patients.find((item) => item.id === mission.patientId);
+    if (patient && mission.caseId !== patient.caseId) { mission.caseId = patient.caseId; migrated = true; }
+    if (patient && !patient.rescueMissionIds.includes(mission.id)) { patient.rescueMissionIds.push(mission.id); migrated = true; }
   }
   if (migrated) await persist();
 }
@@ -225,6 +308,7 @@ async function runWithDatabaseState(callback, response = null) {
     store = result.rows[0].data;
     await requestContext.run(context, async () => {
       if (ensureWorkflowStore()) await persist();
+      if (ensureRescueStore()) await persist();
       if (migratePersonnelAccounts()) await persist();
       await pruneExpiredSessions();
       await archiveExpiredDocuments();
@@ -438,6 +522,13 @@ function safeDocument(document) {
 function safePatient(patient) {
   return {
     ...patient,
+    rescueMissions: store.rescueMissions.filter((mission) => mission.patientId === patient.id)
+      .map((mission) => ({
+        id: mission.id, code: mission.code, kind: mission.kind, caseId: mission.caseId,
+        status: mission.status, vehicleLabel: mission.vehicleLabel, crew: mission.crew,
+        destination: mission.destination, timestamps: mission.timestamps, timeline: mission.timeline,
+        createdAt: mission.createdAt,
+      })),
     ...(patient.documents ? { documents: patient.documents.map(safeDocument) } : {}),
     ...(patient.consults ? { consults: patient.consults.map((consult) => {
       const response = store.consultDetails[consult.id]?.response;
@@ -911,11 +1002,13 @@ async function handleApi(request, response, url) {
     const existing = store.prearrivals.find((item) => item.externalId === externalId);
     if (existing) {
       if (existing.payloadHash !== payloadHash) return sendJson(response, 409, { error: 'Diese externalId wurde bereits mit anderen Daten übermittelt. Änderungen müssen im Portal bearbeitet werden.' });
-      return sendJson(response, 200, { ok: true, id: existing.id, patientId: existing.patientId, status: existing.status, duplicate: true });
+      return sendJson(response, 200, { ok: true, id: existing.id, patientId: existing.patientId, caseId: existing.caseId || '', missionId: existing.rescueMissionId || '', status: existing.status, duplicate: true });
     }
     prearrival.payloadHash = payloadHash;
+    const caseId = newCaseId();
+    prearrival.caseId = caseId;
     const patient = {
-      id: id(), prearrivalId: prearrival.id,
+      id: id(), caseId, prearrivalId: prearrival.id,
       prearrivalDiagnosis: prearrival.diagnosis, prearrivalMedications: prearrival.medications,
       firstName, lastName, codename, dob: prearrival.dob, dobUnknown: prearrival.dobUnknown,
       estimatedAge: prearrival.estimatedAge, gender: prearrival.gender, allergies: prearrival.allergies,
@@ -927,21 +1020,36 @@ async function handleApi(request, response, url) {
         enabled: true, unit: prearrival.unit, team: prearrival.sender, arrival: prearrival.arrivalTime,
         incident: prearrival.incident, interventions: prearrival.interventions, note: prearrival.note,
       },
+      rescueMissionIds: [], checklists: [],
+      coordination: { responsibleUserId: '', responsibleName: '', nextStep: '', dueAt: '' },
       rescueMedications: [], consults: [], surgeries: [], documents: [],
       events: [{ type: 'Voranmeldung', text: 'Patientenakte aus Rettungsdienst-Voranmeldung erstellt; Bettzuweisung ausstehend.', at: prearrival.createdAt }],
       createdAt: prearrival.createdAt,
     };
     recordVitals(patient, prearrival.vitals, 'Rettungsdienst-Voranmeldung');
     prearrival.patientId = patient.id;
+    const missionCreatedAt = new Date().toISOString();
+    const mission = {
+      id: id(), code: `RD-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      kind: 'Rettungsdienst', caseId, prearrivalId: prearrival.id, patientId: patient.id,
+      vehicleId: '', vehicleLabel: prearrival.unit || 'Rettungsmittel unbekannt', crew: prearrival.sender || '',
+      destination: prearrival.destination || '', status: 'Transport', createdBy: 'Rettungsdienst-Voranmeldung',
+      createdAt: missionCreatedAt, updatedAt: missionCreatedAt, timestamps: { Transport: missionCreatedAt },
+      timeline: [{ status: 'Transport', by: 'Rettungsdienst-Voranmeldung', at: missionCreatedAt }],
+    };
+    prearrival.rescueMissionId = mission.id;
+    patient.rescueMissionIds.push(mission.id);
+    patient.events.unshift({ type: 'Rettungsdienst-Einsatz verknüpft', text: `${mission.code} · ${caseId}`, at: missionCreatedAt });
     store.prearrivals.unshift(prearrival);
     store.patients.unshift(patient);
+    store.rescueMissions.unshift(mission);
     await persist();
     await notifyDiscord(
       'prearrivals',
       'Neue Rettungsdienst-Voranmeldung',
       `Rettungsmittel: ${discordText(prearrival.unit)} · Zielbereich: ${discordText(prearrival.destination)} · Geplante Übergabe: ${discordText(prearrival.arrivalTime)}. Einsatz- und Patientendetails bleiben im geschützten Mitarbeiterportal.`,
     );
-    return sendJson(response, 201, { ok: true, id: prearrival.id, patientId: patient.id, status: prearrival.status, duplicate: false, message: 'Voranmeldung und Patientenakte wurden erstellt.' });
+    return sendJson(response, 201, { ok: true, id: prearrival.id, patientId: patient.id, caseId, missionId: mission.id, status: prearrival.status, duplicate: false, message: 'Voranmeldung und Patientenakte wurden erstellt.' });
   }
 
   if (route === '/api/application-departments' && method === 'GET') {
@@ -1261,6 +1369,23 @@ async function handleApi(request, response, url) {
     }
     prearrival.status = body.status;
     prearrival.updatedAt = new Date().toISOString();
+    if (body.status === 'Übernommen') {
+      const mission = store.rescueMissions.find((item) => item.prearrivalId === prearrival.id);
+      if (mission && !['Abgeschlossen', 'Abgebrochen'].includes(mission.status)) {
+        const now = new Date().toISOString();
+        mission.status = 'Übergeben';
+        mission.updatedAt = now;
+        mission.timestamps ||= {};
+        mission.timestamps.Übergeben = now;
+        mission.timeline ||= [];
+        mission.timeline.unshift({ status: 'Übergeben', by: user.displayName, at: now });
+        const patient = store.patients.find((item) => item.id === mission.patientId);
+        if (patient) {
+          patient.events ||= [];
+          patient.events.unshift({ type: 'Rettungsdienst-Übergabe bestätigt', text: `${mission.code} · ${mission.caseId}`, at: now });
+        }
+      }
+    }
     await persist();
     return sendJson(response, 200, prearrival);
   }
@@ -1387,6 +1512,121 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, store.patients.map(safePatient));
   }
 
+  if (route === '/api/rescue' && method === 'GET') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    return sendJson(response, 200, { missions: store.rescueMissions, vehicles: store.rescueVehicles });
+  }
+
+  if (route === '/api/rescue/vehicles' && method === 'POST') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const body = await readBody(request);
+    if (!rescueVehicleTypes.includes(body.type)) return sendJson(response, 400, { error: 'Ungültiger Rettungsmitteltyp.' });
+    const label = requiredText(body.label, 'Funkrufname', 80);
+    if (store.rescueVehicles.some((vehicle) => vehicle.label.toLowerCase() === label.toLowerCase())) {
+      return sendJson(response, 409, { error: 'Dieser Funkrufname ist bereits vergeben.' });
+    }
+    const vehicle = { id: id(), type: body.type, label, status: 'Verfügbar', createdAt: new Date().toISOString() };
+    store.rescueVehicles.unshift(vehicle);
+    await persist();
+    return sendJson(response, 201, vehicle);
+  }
+
+  const rescueVehicleMatch = route.match(/^\/api\/rescue\/vehicles\/([^/]+)$/);
+  if (rescueVehicleMatch && method === 'PATCH') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const vehicle = store.rescueVehicles.find((item) => item.id === rescueVehicleMatch[1]);
+    if (!vehicle) return sendJson(response, 404, { error: 'Rettungsmittel nicht gefunden.' });
+    if (vehicle.status === 'Einsatz') return sendJson(response, 409, { error: 'Im Einsatz gebundene Rettungsmittel können nicht geändert werden.' });
+    const body = await readBody(request);
+    if (body.status !== undefined) {
+      if (!['Verfügbar', 'Außer Dienst'].includes(body.status)) return sendJson(response, 400, { error: 'Ungültiger Verfügbarkeitsstatus.' });
+      vehicle.status = body.status;
+    }
+    if (body.label !== undefined) {
+      const label = requiredText(body.label, 'Funkrufname', 80);
+      if (store.rescueVehicles.some((item) => item.id !== vehicle.id && item.label.toLowerCase() === label.toLowerCase())) {
+        return sendJson(response, 409, { error: 'Dieser Funkrufname ist bereits vergeben.' });
+      }
+      vehicle.label = label;
+    }
+    await persist();
+    return sendJson(response, 200, vehicle);
+  }
+
+  if (route === '/api/rescue/missions' && method === 'POST') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const body = await readBody(request);
+    if (!['Rettungsdienst', 'Luftrettung'].includes(body.kind)) return sendJson(response, 400, { error: 'Ungültige Einsatzart.' });
+    const vehicle = store.rescueVehicles.find((item) => item.id === body.vehicleId);
+    if (!vehicle) return sendJson(response, 400, { error: 'Bitte ein registriertes Rettungsmittel auswählen.' });
+    if (vehicle.status !== 'Verfügbar') return sendJson(response, 409, { error: 'Dieses Rettungsmittel ist nicht verfügbar.' });
+    const suitableTypes = body.kind === 'Luftrettung' ? ['RTH', 'ITH'] : ['RTW', 'NEF', 'KTW'];
+    if (!suitableTypes.includes(vehicle.type)) return sendJson(response, 400, { error: 'Rettungsmitteltyp passt nicht zur Einsatzart.' });
+    const patient = body.patientId ? store.patients.find((item) => item.id === body.patientId) : null;
+    if (body.patientId && !patient) return sendJson(response, 404, { error: 'Verknüpfte Patientenakte nicht gefunden.' });
+    const now = new Date().toISOString();
+    const mission = {
+      id: id(), code: `${body.kind === 'Luftrettung' ? 'LR' : 'RD'}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      kind: body.kind, caseId: patient?.caseId || newCaseId(), patientId: patient?.id || '',
+      vehicleId: vehicle.id, vehicleLabel: vehicle.label,
+      crew: String(body.crew || '').trim().slice(0, 200),
+      destination: String(body.destination || '').trim().slice(0, 160),
+      status: 'Alarmiert', createdBy: user.displayName, createdAt: now, updatedAt: now,
+      timestamps: { Alarmiert: now }, timeline: [{ status: 'Alarmiert', by: user.displayName, at: now }],
+    };
+    vehicle.status = 'Einsatz';
+    mission.vehicleStatus = vehicle.status;
+    if (patient) {
+      patient.rescueMissionIds ||= [];
+      patient.rescueMissionIds.push(mission.id);
+      patient.events ||= [];
+      patient.events.unshift({ type: 'Rettungseinsatz verknüpft', text: `${mission.code} · ${mission.caseId}`, at: now });
+    }
+    store.rescueMissions.unshift(mission);
+    await persist();
+    return sendJson(response, 201, mission);
+  }
+
+  const rescueMissionMatch = route.match(/^\/api\/rescue\/missions\/([^/]+)$/);
+  if (rescueMissionMatch && method === 'PATCH') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const mission = store.rescueMissions.find((item) => item.id === rescueMissionMatch[1]);
+    if (!mission) return sendJson(response, 404, { error: 'Einsatz nicht gefunden.' });
+    const body = await readBody(request);
+    if (!rescueMissionStatuses.includes(body.status)) return sendJson(response, 400, { error: 'Ungültiger Einsatzstatus.' });
+    const currentIndex = rescueMissionStatuses.indexOf(mission.status);
+    const nextIndex = rescueMissionStatuses.indexOf(body.status);
+    const canCancel = body.status === 'Abgebrochen' && !['Abgeschlossen', 'Abgebrochen'].includes(mission.status);
+    if (!canCancel && nextIndex !== currentIndex + 1) return sendJson(response, 409, { error: 'Der Einsatzstatus kann nur schrittweise fortgeschrieben werden.' });
+    const now = new Date().toISOString();
+    mission.status = body.status;
+    mission.updatedAt = now;
+    mission.timestamps ||= {};
+    mission.timestamps[body.status] = now;
+    mission.timeline ||= [];
+    mission.timeline.unshift({ status: body.status, by: user.displayName, at: now });
+    if (body.status === 'Abgeschlossen' || body.status === 'Abgebrochen') {
+      const vehicle = store.rescueVehicles.find((item) => item.id === mission.vehicleId);
+      if (vehicle?.status === 'Einsatz') vehicle.status = 'Verfügbar';
+    }
+    if (body.status === 'Übergeben' && mission.prearrivalId) {
+      const prearrival = store.prearrivals.find((item) => item.id === mission.prearrivalId);
+      if (prearrival && !['Abgelehnt', 'Archiviert'].includes(prearrival.status)) {
+        prearrival.status = 'Übernommen';
+        prearrival.updatedAt = now;
+      }
+    }
+    if (mission.patientId) {
+      const patient = store.patients.find((item) => item.id === mission.patientId);
+      if (patient) {
+        patient.events ||= [];
+        patient.events.unshift({ type: 'Rettungseinsatz aktualisiert', text: `${mission.code} · ${body.status}`, at: now });
+      }
+    }
+    await persist();
+    return sendJson(response, 200, mission);
+  }
+
   if (route === '/api/patients' && method === 'POST') {
     if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     const body = await readBody(request);
@@ -1413,7 +1653,7 @@ async function handleApi(request, response, url) {
     const events = [{ type: 'Aufnahme', text: admissionReason || `Aufgenommen durch ${user.displayName}`, at: new Date().toISOString() }];
     if (initialDiagnosis) events.unshift({ type: 'Verdachtsdiagnose aufgenommen', text: `${initialDiagnosis.name} · ${initialDiagnosis.justification}`, at: initialDiagnosis.at });
     const patient = {
-      id: id(), firstName: firstName.slice(0, 80), lastName: lastName.slice(0, 80), codename: codename.slice(0, 80),
+      id: id(), caseId: newCaseId(), firstName: firstName.slice(0, 80), lastName: lastName.slice(0, 80), codename: codename.slice(0, 80),
       dob: dobUnknown ? '' : String(body.dob || ''), dobUnknown, estimatedAge, gender: String(body.gender || ''), insurance: String(body.insurance || ''),
       bloodType: String(body.bloodType || ''), allergies: String(body.allergies || ''),
       admissionReason,
@@ -1426,6 +1666,8 @@ async function handleApi(request, response, url) {
       vitals: {}, vitalsHistory: [],
       rescueProtocol: Object.fromEntries(['x', 'a', 'b', 'c', 'd', 'e'].map((section) => [section, String(body[`assessment${section.toUpperCase()}`] || '').slice(0, 2000)])),
       rescueHandoff: { enabled: false },
+      rescueMissionIds: [], coordination: { responsibleUserId: '', responsibleName: '', nextStep: '', dueAt: '' },
+      checklists: [createPatientChecklist('admission', user.displayName)],
       rescueMedications: [], consults: [], surgeries: [], events,
       createdAt: new Date().toISOString(),
     };
@@ -1446,6 +1688,68 @@ async function handleApi(request, response, url) {
   if (route === '/api/doctors' && method === 'GET') {
     if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     return sendJson(response, 200, store.users.filter((account) => account.role === 'klinik').map(publicUser));
+  }
+
+  const patientCoordinationMatch = route.match(/^\/api\/patients\/([^/]+)\/coordination$/);
+  if (patientCoordinationMatch && method === 'PATCH') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const patient = store.patients.find((item) => item.id === patientCoordinationMatch[1]);
+    if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
+    const body = await readBody(request);
+    const dueAt = validWorkflowDate(body.dueAt || '', 'Frist', true);
+    patient.coordination = {
+      responsibleUserId: '',
+      responsibleName: String(body.responsibleName || '').trim().slice(0, 120),
+      nextStep: String(body.nextStep || '').trim().slice(0, 500),
+      dueAt,
+      updatedBy: user.displayName,
+      updatedAt: new Date().toISOString(),
+    };
+    patient.events ||= [];
+    patient.events.unshift({ type: 'Fallkoordination aktualisiert', text: patient.caseId, at: patient.coordination.updatedAt });
+    await persist();
+    return sendJson(response, 200, safePatient(patient));
+  }
+
+  const patientChecklistCreateMatch = route.match(/^\/api\/patients\/([^/]+)\/checklists$/);
+  if (patientChecklistCreateMatch && method === 'POST') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const patient = store.patients.find((item) => item.id === patientChecklistCreateMatch[1]);
+    if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
+    const body = await readBody(request);
+    if (body.kind !== 'discharge') return sendJson(response, 400, { error: 'Unbekannter Checklisten-Typ.' });
+    if (patient.status !== 'Stationär') return sendJson(response, 409, { error: 'Eine Entlassungs-Checkliste ist nur bei stationären Patienten verfügbar.' });
+    patient.checklists ||= [];
+    if (patient.checklists.some((checklist) => checklist.kind === 'discharge' && checklist.status !== 'Erledigt')) {
+      return sendJson(response, 409, { error: 'Es gibt bereits eine offene Entlassungs-Checkliste.' });
+    }
+    const checklist = createPatientChecklist('discharge', user.displayName);
+    patient.checklists.unshift(checklist);
+    patient.events ||= [];
+    patient.events.unshift({ type: 'Entlassungs-Checkliste gestartet', text: patient.caseId, at: checklist.createdAt });
+    await persist();
+    return sendJson(response, 201, safePatient(patient));
+  }
+
+  const patientChecklistItemMatch = route.match(/^\/api\/patients\/([^/]+)\/checklists\/([^/]+)\/items\/([^/]+)$/);
+  if (patientChecklistItemMatch && method === 'PATCH') {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const patient = store.patients.find((item) => item.id === patientChecklistItemMatch[1]);
+    if (!patient) return sendJson(response, 404, { error: 'Patient nicht gefunden.' });
+    const checklist = patient.checklists?.find((item) => item.id === patientChecklistItemMatch[2]);
+    if (!checklist) return sendJson(response, 404, { error: 'Checkliste nicht gefunden.' });
+    const checklistItem = checklist.items.find((item) => item.id === patientChecklistItemMatch[3]);
+    if (!checklistItem) return sendJson(response, 404, { error: 'Checklistenpunkt nicht gefunden.' });
+    const body = await readBody(request);
+    if (typeof body.done !== 'boolean') return sendJson(response, 400, { error: 'Der Checklistenstatus muss als erledigt oder offen übermittelt werden.' });
+    checklistItem.done = body.done;
+    checklistItem.completedBy = body.done ? user.displayName : '';
+    checklistItem.completedAt = body.done ? new Date().toISOString() : '';
+    checklist.status = checklist.items.every((item) => item.done) ? 'Erledigt' : 'Offen';
+    checklist.updatedAt = new Date().toISOString();
+    checklist.updatedBy = user.displayName;
+    await persist();
+    return sendJson(response, 200, safePatient(patient));
   }
 
   const documentsRoute = route.match(/^\/api\/patients\/([^/]+)\/documents(?:\/([^/]+)(?:\/(approve|file))?)?$/);
@@ -1705,7 +2009,12 @@ async function handleApi(request, response, url) {
         patient.bedId = String(body.bedId);
         patient.roomId = String(body.roomId);
         patient.destinationCategory = destinationCategory;
-        if (admissionFromPrearrival) patient.status = 'Stationär';
+        if (admissionFromPrearrival) {
+          patient.status = 'Stationär';
+          patient.checklists ||= [];
+          patient.checklists.push(createPatientChecklist('admission', user.displayName));
+          patient.events.unshift({ type: 'Aufnahme-Checkliste gestartet', text: patient.caseId, at: now });
+        }
         patient.events.unshift({ type: admissionFromPrearrival ? 'Aufnahme' : 'Verlegung', text: `${admissionFromPrearrival ? 'Aufgenommen' : 'Verlegt'} nach ${patient.station}, Raum ${patient.bed}`, at: now });
       } else if (body.type === 'consult') {
         const consult = {
