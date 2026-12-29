@@ -15,6 +15,7 @@ const state = {
   view: 'dashboard',
   patients: [],
   applications: [],
+  openApplicationDepartments: null,
   requests: [],
   consults: [],
   prearrivals: [],
@@ -36,6 +37,9 @@ const state = {
   wikiActive: null,
   publicTab: 'start',
   publicSubmissionType: 'Bewerbung',
+  applicantUser: null,
+  applicantAuthMode: 'login',
+  applicantPasswordMode: false,
   trackedApplication: null,
   applicantAccesses: [],
 };
@@ -47,6 +51,7 @@ const departments = [
   'Pflegedienst',
   'Medizinisch-Technischer Dienst',
 ];
+const applicationDepartments = [...departments, 'Luftrettung', 'Rettungsdienst'];
 const departmentRoles = {
   'Klinikleitung': [
     'Klinikleitung',
@@ -505,23 +510,31 @@ function publicInfoPanel(id, index, eyebrow, title, description, image, alt, fac
 
 function publicApplicationPanel() {
   const isApplication = state.publicSubmissionType === 'Bewerbung';
+  const canSubmit = state.applicantUser && !state.applicantUser.passwordChangeRequired && !state.applicantPasswordMode;
+  const openDepartments = state.openApplicationDepartments;
+  const departmentHint = openDepartments === null
+    ? 'Die Bewerbungsbereiche konnten nicht geladen werden. Bitte aktualisiere die Seite.'
+    : openDepartments.length ? '' : 'Zurzeit werden keine Bewerbungen angenommen. Anträge können weiterhin eingereicht werden.';
   return publicPanel('apply', 'Bewerbung und Anträge', `<div class="public-join"><div class="join-heading"><div class="eyebrow">Dein nächster Schritt</div><h1 class="serif">Hier beginnt dein<br><em>Weg am UKF.</em></h1><p>Bewirb dich bei uns oder reiche ein Anliegen ein – ganz ohne E-Mail-Adresse. Rückfragen beantwortest du direkt in deinem geschützten Portal.</p><div class="join-assurance"><span aria-hidden="true">✳</span> Geschützter Nachrichtenbereich <span aria-hidden="true">·</span> Keine E-Mail nötig</div></div>
-    <div class="join-form-card"><div class="submission-tabs" role="tablist" aria-label="Anliegen wählen"><button type="button" role="tab" aria-selected="${isApplication}" class="${isApplication ? 'active' : ''}" data-submission-type="Bewerbung"><span>01</span> Bewerbung</button><button type="button" role="tab" aria-selected="${!isApplication}" class="${!isApplication ? 'active' : ''}" data-submission-type="Antrag"><span>02</span> Antrag stellen</button></div>
+    <div class="join-form-card">${state.applicantUser ? `<div class="notice-strip">Öffentliches Konto: ${escapeHtml(state.applicantUser.username)} · <button class="text-button" type="button" data-action="applicant-logout">Abmelden</button>${state.applicantUser.passwordChangeRequired ? '' : ' · <button class="text-button" type="button" data-action="applicant-change-password">Passwort ändern</button>'}</div>` : ''}
+      ${canSubmit ? `<div class="submission-tabs" role="tablist" aria-label="Anliegen wählen"><button type="button" role="tab" aria-selected="${isApplication}" class="${isApplication ? 'active' : ''}" data-submission-type="Bewerbung"><span>01</span> Bewerbung</button><button type="button" role="tab" aria-selected="${!isApplication}" class="${!isApplication ? 'active' : ''}" data-submission-type="Antrag"><span>02</span> Antrag stellen</button></div>
       <form id="application-form" class="join-form">
         <input type="hidden" name="submissionType" value="${isApplication ? 'Bewerbung' : 'Antrag'}">
         <div class="form-grid">
           <div class="field"><label for="firstName">Vorname *</label><input id="firstName" name="firstName" autocomplete="given-name" required maxlength="80" placeholder="Vorname"></div>
           <div class="field"><label for="lastName">Nachname *</label><input id="lastName" name="lastName" autocomplete="family-name" required maxlength="80" placeholder="Nachname"></div>
           <div class="field full"><label for="discord">Discord-Name <span class="optional">(optional)</span></label><input id="discord" name="discord" maxlength="120" placeholder="Dein Discord-Name"></div>
-          <div class="field full" data-application-field ${isApplication ? '' : 'hidden'}><label for="department">Gewünschter Bereich *</label><select id="department" name="department" ${isApplication ? 'required' : ''}><option value="">Bitte auswählen</option>${departments.map((department) => `<option>${escapeHtml(department)}</option>`).join('')}<option>Luftrettung</option><option>Rettungsdienst</option></select></div>
+          <div class="field full" data-application-field ${isApplication ? '' : 'hidden'}><label for="department">Gewünschter Bereich *</label><select id="department" name="department" ${isApplication ? 'required' : ''} ${openDepartments?.length ? '' : 'disabled'}><option value="">Bitte auswählen</option>${(openDepartments || []).map((department) => `<option>${escapeHtml(department)}</option>`).join('')}</select>${departmentHint ? `<span class="hint">${departmentHint}</span>` : ''}</div>
           <div class="field full" data-application-field ${isApplication ? '' : 'hidden'}><label for="experience">Erfahrung und Qualifikationen <span class="optional">(optional)</span></label><textarea id="experience" name="experience" maxlength="2000" placeholder="Welche Erfahrungen bringst du mit?"></textarea></div>
           <div class="field full" data-application-field ${isApplication ? '' : 'hidden'}><label for="motivation">Deine Motivation *</label><textarea id="motivation" name="motivation" ${isApplication ? 'required' : ''} maxlength="4000" placeholder="Was möchtest du bei uns bewegen?"></textarea></div>
           <div class="field full" data-request-field ${isApplication ? 'hidden' : ''}><label for="requestType">Art des Antrags *</label><select id="requestType" name="requestType" ${isApplication ? '' : 'required'}><option value="">Bitte auswählen</option><option>Beschwerde</option><option>Allgemeiner Antrag</option><option>Psychologisches Gutachten</option><option>Sonstiges Anliegen</option></select></div>
           <div class="field full" data-request-field ${isApplication ? 'hidden' : ''}><label for="requestText">Worum geht es? *</label><textarea id="requestText" name="requestText" ${isApplication ? '' : 'required'} maxlength="4000" placeholder="Beschreibe dein Anliegen. Bitte teile hier keine echten Gesundheitsdaten."></textarea></div>
         </div>
         <div id="application-result"></div>
-        <div class="join-form-footer"><p>Bitte keine echten medizinischen oder besonders sensiblen Daten eintragen.</p><button class="button" type="submit">${isApplication ? 'Bewerbung absenden' : 'Antrag einreichen'} <span aria-hidden="true">→</span></button></div>
+        <div class="join-form-footer"><p>Bitte keine echten medizinischen oder besonders sensiblen Daten eintragen.</p><button class="button" type="submit" ${isApplication && !openDepartments?.length ? 'disabled' : ''}>${isApplication ? 'Bewerbung absenden' : 'Antrag einreichen'} <span aria-hidden="true">→</span></button></div>
       </form>
+      ` : state.applicantUser ? `<form id="applicant-password-form" class="login-form"><h3>Passwort ändern</h3><p>${state.applicantUser.passwordChangeRequired ? 'Bitte ändere das vorläufige Passwort, bevor du deine Vorgänge öffnest.' : 'Wähle ein neues Passwort.'}</p><div class="field"><label for="applicant-current-password">Bisheriges Passwort</label><input id="applicant-current-password" name="currentPassword" type="password" autocomplete="current-password" maxlength="128" required></div><div class="field"><label for="applicant-new-password">Neues Passwort (mind. 12 Zeichen)</label><input id="applicant-new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></div><button class="button" type="submit">Passwort ändern</button>${state.applicantUser.passwordChangeRequired ? '' : '<button class="text-button" type="button" data-action="applicant-cancel-password">Abbrechen</button>'}</form>`
+        : `<form id="applicant-auth-form" class="login-form"><h3>${state.applicantAuthMode === 'register' ? 'Öffentliches Konto erstellen' : 'Öffentliches Konto anmelden'}</h3><p>Für neue Bewerbungen und Anträge benötigst du ein öffentliches Konto. Es berechtigt nicht zum Mitarbeiterbereich.</p><div class="field"><label for="applicant-username">Benutzername</label><input id="applicant-username" name="username" autocomplete="username" minlength="3" maxlength="40" required>${state.applicantAuthMode === 'register' ? '<span class="hint">3 bis 40 Zeichen: Buchstaben A–Z, Zahlen, Punkt, Bindestrich oder Unterstrich.</span>' : ''}</div><div class="field"><label for="applicant-password">Passwort ${state.applicantAuthMode === 'register' ? '(mind. 12 Zeichen)' : ''}</label><input id="applicant-password" name="password" type="password" autocomplete="${state.applicantAuthMode === 'register' ? 'new-password' : 'current-password'}" ${state.applicantAuthMode === 'register' ? 'minlength="12"' : ''} maxlength="128" required></div><button class="button" type="submit">${state.applicantAuthMode === 'register' ? 'Konto erstellen' : 'Anmelden'}</button><button class="text-button" type="button" data-action="applicant-toggle-auth">${state.applicantAuthMode === 'register' ? 'Schon registriert? Anmelden' : 'Noch kein Konto? Registrieren'}</button><p class="hint">Passwort vergessen? Wende dich an die Klinikleitung. Deine Identität muss vor einem Zurücksetzen unabhängig geprüft werden.</p></form>`}
       <div id="applicant-portal">${renderApplicantPortal()}</div>
     </div>
   </div>`);
@@ -561,7 +574,7 @@ function renderApplicantPortal() {
   const interview = item.interviewAt ? ` <span>·</span> Gesprächstermin: ${formatDate(item.interviewAt, true)}` : '';
   const contactTeam = item.submissionType === 'Antrag' ? 'den zuständigen Fachdienst' : 'die Personalverwaltung';
   const contactTeamDative = item.submissionType === 'Antrag' ? 'dem zuständigen Fachdienst' : 'der Personalverwaltung';
-  return `<section class="applicant-portal">${selector}<div class="portal-heading"><div><span class="eyebrow">Dein persönlicher Bereich</span><h3 class="serif">${escapeHtml(item.submissionType === 'Antrag' ? 'Dein Antrag' : 'Deine Bewerbung')}</h3></div><span class="portal-status">${escapeHtml(item.status)}</span></div><p class="portal-summary">${escapeHtml(item.submissionType === 'Antrag' ? item.requestType : item.department)} <span>·</span> Eingereicht am ${formatDate(item.createdAt)}${interview}</p><div class="message-list">${(item.messages || []).length ? item.messages.map((message) => renderSubmissionMessage(message, item.id, 'applicant')).join('') : `<p class="message-empty">Hier kannst du direkt mit ${contactTeamDative} schreiben.</p>`}</div><form id="applicant-message-form" class="message-form"><label class="sr-only" for="applicant-message">Nachricht an ${contactTeam}</label><textarea id="applicant-message" name="text" ${item.submissionType === 'Antrag' ? '' : 'required'} maxlength="2000" placeholder="Schreibe eine Nachricht …"></textarea>${item.submissionType === 'Antrag' ? attachmentInput('applicant') : ''}<button class="button" type="submit">Senden <span aria-hidden="true">→</span></button></form><p class="portal-footnote">Deine Zugänge werden nur in diesem Browser gespeichert. Bitte keine echten medizinischen oder besonders sensiblen Daten hochladen.</p></section>`;
+  return `<section class="applicant-portal">${selector}<div class="portal-heading"><div><span class="eyebrow">Dein persönlicher Bereich</span><h3 class="serif">${escapeHtml(item.submissionType === 'Antrag' ? 'Dein Antrag' : 'Deine Bewerbung')}</h3></div><span class="portal-status">${escapeHtml(item.status)}</span></div><p class="portal-summary">${escapeHtml(item.submissionType === 'Antrag' ? item.requestType : item.department)} <span>·</span> Eingereicht am ${formatDate(item.createdAt)}${interview}</p><div class="message-list">${(item.messages || []).length ? item.messages.map((message) => renderSubmissionMessage(message, item.id, 'applicant')).join('') : `<p class="message-empty">Hier kannst du direkt mit ${contactTeamDative} schreiben.</p>`}</div><form id="applicant-message-form" class="message-form"><label class="sr-only" for="applicant-message">Nachricht an ${contactTeam}</label><textarea id="applicant-message" name="text" ${item.submissionType === 'Antrag' ? '' : 'required'} maxlength="2000" placeholder="Schreibe eine Nachricht …"></textarea>${item.submissionType === 'Antrag' ? attachmentInput('applicant') : ''}<button class="button" type="submit">Senden <span aria-hidden="true">→</span></button></form><p class="portal-footnote">${tracked.token ? 'Dieser ältere Zugang ist nur in diesem Browser gespeichert. ' : 'Dieser Vorgang ist in deinem öffentlichen Konto gespeichert. '}Bitte keine echten medizinischen oder besonders sensiblen Daten hochladen.</p></section>`;
 }
 
 function attachmentInput(prefix) {
@@ -589,7 +602,13 @@ function readApplicantAccesses() {
 async function loadApplicantPortal(selectedId) {
   let tracked;
   try {
-    state.applicantAccesses = readApplicantAccesses();
+    const legacy = readApplicantAccesses().map((entry) => ({ ...entry, label: `${entry.label || `Vorgang ${entry.id.slice(0, 8)}`} (älterer Browserzugang)` }));
+    const accountItems = state.applicantUser && !state.applicantUser.passwordChangeRequired
+      ? await api('/api/applicant/applications') : [];
+    state.applicantAccesses = [...legacy, ...accountItems.map((item) => ({
+      id: item.id, label: `${item.submissionType === 'Antrag' ? item.requestType : 'Bewerbung'} · ${item.id.slice(0, 8)}`,
+    }))];
+    state.trackedApplication = null;
     if (!state.applicantAccesses.length) return;
     const selected = state.applicantAccesses.find((entry) => entry.id === selectedId)
       || state.applicantAccesses.find((entry) => entry.id === localStorage.getItem('ukf-application-selected'))
@@ -598,15 +617,23 @@ async function loadApplicantPortal(selectedId) {
     tracked = { ...selected };
     state.trackedApplication = tracked;
     const item = await api(`/api/applications/${encodeURIComponent(tracked.id)}/messages`, {
-      headers: { Authorization: `Bearer ${tracked.token}` },
+      headers: applicantHeaders(tracked),
     });
     tracked.application = item;
-    selected.label = `${item.submissionType === 'Antrag' ? item.requestType : 'Bewerbung'} · ${item.id.slice(0, 8)}`;
-    localStorage.setItem('ukf-application-accesses', JSON.stringify(state.applicantAccesses));
+    if (selected.token) {
+      const entries = readApplicantAccesses();
+      const stored = entries.find((entry) => entry.id === selected.id);
+      if (stored) stored.label = `${item.submissionType === 'Antrag' ? item.requestType : 'Bewerbung'} · ${item.id.slice(0, 8)}`;
+      localStorage.setItem('ukf-application-accesses', JSON.stringify(entries));
+    }
   } catch (error) {
     if (tracked) tracked.error = error.message;
     else state.trackedApplication = { error: error.message };
   }
+}
+
+function applicantHeaders(tracked) {
+  return { 'X-Applicant-Portal': '1', ...(tracked?.token ? { Authorization: `Bearer ${tracked.token}` } : {}) };
 }
 
 async function messageData(form, data) {
@@ -921,7 +948,9 @@ function applicationsView() {
   const statuses = ['Eingegangen', 'In Prüfung', 'Gespräch geplant', 'Angenommen', 'Abgelehnt'];
   const visible = filterSubmissions(state.applications, state.submissionQueries.applications);
   const rows = visible.length ? `<div class="table-wrap"><table><thead><tr><th>Vorgangs-ID</th><th>Eingang</th><th>Person</th><th>Bereich</th><th>Kontakt</th><th>Status</th><th>Aktion</th></tr></thead><tbody>${visible.map((item) => `<tr><td>${escapeHtml(submissionReference(item))}</td><td>${formatDate(item.createdAt)}</td><td><strong>${escapeHtml(item.firstName)} ${escapeHtml(item.lastName)}</strong></td><td>${escapeHtml(item.department)}</td><td>${escapeHtml(item.discord || 'Kein Discord angegeben')}<span class="subline">${(item.messages || []).length} Nachrichten</span></td><td><select class="filter-select application-status" data-application-status="${item.id}">${statuses.map((status) => `<option ${item.status === status ? 'selected' : ''}>${status}</option>`).join('')}</select></td><td><button class="table-action" type="button" data-application-detail="${item.id}">Öffnen →</button></td></tr>`).join('')}</tbody></table></div>` : `<div class="panel"><div class="empty-state"><strong>${state.applications.length ? 'Keine passenden Bewerbungen' : 'Noch keine Bewerbungen'}</strong>${state.applications.length ? 'Für diese Vorgangs-ID wurde keine Bewerbung gefunden.' : 'Bewerbungen erscheinen hier, sobald sie eingereicht wurden.'}</div></div>`;
-  return `${pageHeading('Personalverwaltung', 'Bewerbungen', 'Bewerbungen prüfen, Gespräche vereinbaren und direkt im Portal antworten.')}<div class="notice-strip" style="margin-bottom:14px">Bewerber:innen benötigen keine E-Mail-Adresse. Antworten und Gesprächstermine erscheinen in ihrem geschützten Nachrichtenbereich.</div>${submissionSearch('applications')}${rows}`;
+  const settings = state.openApplicationDepartments === null ? '' : `<section class="panel"><div class="panel-body"><form id="application-departments-form"><fieldset class="specialization-group"><legend>Für Bewerbungen geöffnete Bereiche</legend><div class="specialization-options">${applicationDepartments.map((department) => `<label class="check-label"><input type="checkbox" name="departments" value="${escapeHtml(department)}" ${state.openApplicationDepartments.includes(department) ? 'checked' : ''}> ${escapeHtml(department)}</label>`).join('')}</div></fieldset><div class="form-actions"><span class="hint">Nur ausgewählte Bereiche stehen für neue Bewerbungen zur Verfügung.</span><button class="button small" type="submit">Bereiche speichern</button></div></form></div></section>`;
+  const reset = state.user?.role === 'admin' ? `<details class="panel"><summary class="panel-body">Passwort eines öffentlichen Kontos zurücksetzen</summary><div class="panel-body"><p class="hint">Prüfe die Identität unabhängig vom Benutzernamen und übermittle das vorläufige Passwort über einen sicheren Kanal. Das Portal kann die Identität nicht selbst überprüfen.</p><form id="applicant-reset-form" class="inline-form">${field('Benutzername des öffentlichen Kontos', 'username', { required: true })}<div class="field"><label for="reset-applicant-password">Vorläufiges Passwort (12 bis 128 Zeichen)</label><input id="reset-applicant-password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></div><label class="check-label"><input name="identityVerified" type="checkbox" required> Identität unabhängig geprüft</label><button class="button small" type="submit">Passwort zurücksetzen</button></form></div></details>` : '';
+  return `${pageHeading('Personalverwaltung', 'Bewerbungen', 'Bewerbungen prüfen, Gespräche vereinbaren und direkt im Portal antworten.')}<div class="notice-strip" style="margin-bottom:14px">Bewerber:innen benötigen keine E-Mail-Adresse. Antworten und Gesprächstermine erscheinen in ihrem geschützten Nachrichtenbereich.</div>${settings}${reset}${submissionSearch('applications')}${rows}`;
 }
 
 function requestsView() {
@@ -1031,7 +1060,7 @@ async function loadView(view = state.view) {
     } else if (view === 'surgeries') {
       state.patients = await api('/api/patients');
     } else if (view === 'applications') {
-      state.applications = await api('/api/applications');
+      [state.applications, state.openApplicationDepartments] = await Promise.all([api('/api/applications'), api('/api/application-departments')]);
     } else if (view === 'requests') {
       state.requests = await api('/api/requests');
     } else if (view === 'consults') {
@@ -1513,6 +1542,8 @@ function formData(form) {
   const values = new FormData(form);
   const data = Object.fromEntries(values.entries());
   if (form.id === 'staff-form' || form.id === 'staff-action-form') data.specializations = values.getAll('specializations');
+  if (form.id === 'application-departments-form') data.departments = values.getAll('departments');
+  if (form.id === 'applicant-reset-form') data.identityVerified = values.has('identityVerified');
   if ((form.id === 'staff-form' || form.id === 'staff-action-form') && form.querySelector?.('[name="personnelManagement"]')) {
     data.personnelManagement = values.get('personnelManagement') === 'true';
   }
@@ -1525,11 +1556,29 @@ function formData(form) {
 
 async function submitForm(form) {
   const data = formData(form);
-  if (form.id === 'application-form') {
-    const accesses = readApplicantAccesses();
+  if (form.id === 'application-departments-form') {
+    state.openApplicationDepartments = await api('/api/application-departments', { method: 'PUT', body: data });
+    render();
+    showToast('Bewerbungsbereiche gespeichert.');
+  } else if (form.id === 'applicant-reset-form') {
+    await api('/api/applicant/reset-password', { method: 'POST', body: data });
+    form.reset();
+    showToast('Passwort zurückgesetzt. Das öffentliche Konto muss es bei der Anmeldung ändern.');
+  } else if (form.id === 'applicant-auth-form') {
+    const result = await api(`/api/applicant/${state.applicantAuthMode}`, { method: 'POST', body: data });
+    state.applicantUser = result.user;
+    await loadApplicantPortal();
+    render();
+    showToast('Öffentliches Konto angemeldet.');
+  } else if (form.id === 'applicant-password-form') {
+    const result = await api('/api/applicant/password', { method: 'POST', body: data });
+    state.applicantUser = result.user;
+    state.applicantPasswordMode = false;
+    await loadApplicantPortal();
+    render();
+    showToast('Passwort geändert.');
+  } else if (form.id === 'application-form') {
     const response = await api('/api/applications', { method: 'POST', body: data });
-    accesses.push({ id: response.id, token: response.accessToken, label: `${data.submissionType === 'Antrag' ? data.requestType : 'Bewerbung'} · ${response.id.slice(0, 8)}` });
-    localStorage.setItem('ukf-application-accesses', JSON.stringify(accesses));
     localStorage.setItem('ukf-application-selected', response.id);
     form.reset();
     form.elements.submissionType.value = state.publicSubmissionType;
@@ -1543,7 +1592,7 @@ async function submitForm(form) {
     if (!tracked) throw new Error('Der geschützte Bewerbungszugang ist nicht verfügbar.');
     await api(`/api/applications/${encodeURIComponent(tracked.id)}/messages`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${tracked.token}` },
+      headers: applicantHeaders(tracked),
       body: await messageData(form, data),
     });
     await loadApplicantPortal(tracked.id);
@@ -1943,13 +1992,37 @@ app.addEventListener('click', async (event) => {
     } else if (action === 'public') {
       stopPrearrivalAlerts();
       state.user = null;
+      try { state.applicantUser = (await api('/api/applicant/session')).user; await loadApplicantPortal(); }
+      catch (error) { state.applicantUser = null; showToast(error.message, true); }
+      try { state.openApplicationDepartments = await api('/api/application-departments'); }
+      catch (error) { state.openApplicationDepartments = null; showToast(error.message, true); }
       render();
     } else if (action === 'logout') {
       await api('/api/logout', { method: 'POST' });
       stopPrearrivalAlerts();
       state.user = null;
+      try { state.applicantUser = (await api('/api/applicant/session')).user; await loadApplicantPortal(); }
+      catch (error) { state.applicantUser = null; showToast(error.message, true); }
+      try { state.openApplicationDepartments = await api('/api/application-departments'); }
+      catch (error) { state.openApplicationDepartments = null; showToast(error.message, true); }
       render();
       showToast('Du wurdest abgemeldet.');
+    } else if (action === 'applicant-toggle-auth') {
+      state.applicantAuthMode = state.applicantAuthMode === 'login' ? 'register' : 'login';
+      render();
+    } else if (action === 'applicant-change-password' || action === 'applicant-cancel-password') {
+      state.applicantPasswordMode = action === 'applicant-change-password';
+      render();
+    } else if (action === 'applicant-logout') {
+      try {
+        await api('/api/applicant/logout', { method: 'POST' });
+        state.applicantUser = null;
+        state.applicantAuthMode = 'login';
+        state.applicantPasswordMode = false;
+        await loadApplicantPortal();
+        render();
+        showToast('Öffentliches Konto abgemeldet.');
+      } catch (error) { showToast(error.message, true); }
     } else if (action === 'enable-prearrival-alarm') {
       try { await enablePrearrivalAlarm(actionButton); } catch (error) { showToast(error.message, true); }
     } else if (action === 'admit-patient') await admissionForm();
@@ -1989,6 +2062,10 @@ app.addEventListener('click', async (event) => {
   const publicTab = event.target.closest('[data-public-tab]');
   if (publicTab) {
     state.publicTab = publicTab.dataset.publicTab;
+    if (state.publicTab === 'apply') {
+      try { state.openApplicationDepartments = await api('/api/application-departments'); }
+      catch (error) { state.openApplicationDepartments = null; showToast(error.message, true); }
+    }
     render();
     return;
   }
@@ -2013,6 +2090,7 @@ app.addEventListener('click', async (event) => {
       element.querySelectorAll('input, select, textarea').forEach((control) => { control.required = !application; });
     });
     form.querySelector('button[type="submit"]').innerHTML = `${application ? 'Bewerbung absenden' : 'Antrag einreichen'} <span aria-hidden="true">→</span>`;
+    form.querySelector('button[type="submit"]').disabled = application && !state.openApplicationDepartments?.length;
     document.querySelector('#application-result').innerHTML = '';
     return;
   }
@@ -2044,7 +2122,7 @@ app.addEventListener('click', async (event) => {
     try {
       const applicationId = attachmentButton.dataset.applicationId;
       const tracked = state.trackedApplication;
-      const headers = tracked?.id === applicationId ? { Authorization: `Bearer ${tracked.token}` } : {};
+      const headers = tracked?.id === applicationId ? applicantHeaders(tracked) : {};
       const attachment = await api(`/api/applications/${encodeURIComponent(applicationId)}/attachments/${encodeURIComponent(attachmentButton.dataset.downloadAttachment)}`, { headers });
       saveAttachment(attachment);
     } catch (error) { showToast(error.message, true); }
@@ -2098,7 +2176,7 @@ app.addEventListener('submit', async (event) => {
   const form = event.target.closest('form');
   if (!form) return;
   event.preventDefault();
-  const submitButton = ['application-form', 'applicant-message-form', 'staff-application-message-form', 'patient-document-upload-form'].includes(form.id)
+  const submitButton = ['application-form', 'application-departments-form', 'applicant-auth-form', 'applicant-password-form', 'applicant-reset-form', 'applicant-message-form', 'staff-application-message-form', 'patient-document-upload-form'].includes(form.id)
     ? form.querySelector('button[type="submit"]') : null;
   if (submitButton?.disabled) return;
   if (submitButton) submitButton.disabled = true;
@@ -2334,6 +2412,9 @@ async function start() {
       startPrearrivalAlerts();
       await loadView('dashboard');
     } else {
+      try { state.openApplicationDepartments = await api('/api/application-departments'); }
+      catch (error) { state.openApplicationDepartments = null; showToast(error.message, true); }
+      state.applicantUser = (await api('/api/applicant/session')).user;
       await loadApplicantPortal();
       render();
     }

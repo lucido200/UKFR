@@ -16,13 +16,17 @@ Wenn Neon eingerichtet ist, lädt `npm start` die ignorierte `.env.local` (bzw. 
 
 ## Öffentliches Klinikportal
 
-Die Startseite stellt das Klinikum, die hauseigene Luftrettung und den Rettungsdienst vor. Bewerbungen und Anliegen (Beschwerden, allgemeine Anträge, psychologische Gutachten und Sonstiges) können ohne E-Mail-Adresse eingereicht werden. Für Rückfragen erhalten Einreichende einen geschützten Zugang, über den sie im selben Browser Nachrichten mit der Personalverwaltung (Bewerbungen) oder dem zuständigen Fachdienst (Anträge) austauschen können.
+Die Startseite stellt das Klinikum, die hauseigene Luftrettung und den Rettungsdienst vor und ist ohne Anmeldung zugänglich. Für neue Bewerbungen und Anliegen (Beschwerden, allgemeine Anträge, psychologische Gutachten und Sonstiges) ist ein öffentliches Konto mit Benutzername und Passwort erforderlich, aber keine E-Mail-Adresse. Darüber sind Vorgänge und Nachrichten auch nach erneutem Anmelden auf anderen Geräten verfügbar. Öffentliche Konten berechtigen nicht zum Mitarbeiterbereich.
 
 Die Personalverwaltung bearbeitet Bewerbungen, aktualisiert deren Status, plant Gesprächstermine und antwortet direkt. Anträge erscheinen getrennt davon im Mitarbeiterbereich und sind dort nur für aktive ärztliche Mitarbeitende mit der Fachrichtung „Psychologie und Psychiatrie“ sowie für die Administration sichtbar. Zugangstoken werden serverseitig nur als Hash gespeichert.
 
+Unter „Bewerbungen“ kann die Personalverwaltung festlegen, für welche Bereiche neue Bewerbungen möglich sind. Anfangs sind alle bisherigen Bereiche geöffnet; auch alle Bereiche können geschlossen werden. Bereits eingegangene Bewerbungen und Anträge bleiben davon unberührt.
+
 Im Nachrichtenbereich eines Antrags können Antragstellende und der zuständige Fachdienst Dokumente senden und herunterladen, auch ohne zusätzliche Nachricht. Unterstützt werden PDF, PNG und JPEG bis 512 KB pro Datei; pro Antrag sind höchstens 20 Dateien und insgesamt 5 MB möglich. Die Dateien werden wie die übrigen Portal-Daten lokal bzw. in Neon gespeichert. Sie sind nur mit dem jeweiligen Vorgangszugang oder einer passenden Mitarbeiterberechtigung abrufbar. Bitte keine echten medizinischen oder besonders sensiblen Daten hochladen.
 
-Wer mehrere Bewerbungen oder Anträge im selben Browser einreicht, kann im persönlichen Bereich zwischen den gespeicherten Vorgängen wechseln. Auch ein bisher gespeicherter einzelner Zugang bleibt erhalten. Die Zugänge sind browsergebunden und gehen beim Löschen der Browserdaten verloren; ein geräteübergreifender Zugriff ist nicht eingerichtet.
+Im persönlichen Bereich kann zwischen den Vorgängen des öffentlichen Kontos gewechselt werden. Bereits vorhandene browsergebundene Zugänge bleiben davon getrennt im bisherigen Browser nutzbar und werden nicht automatisch übernommen; sie gehen beim Löschen der Browserdaten verloren.
+
+Die Klinikleitung bzw. Administration kann unter „Bewerbungen“ ein vergessenes Passwort eines öffentlichen Kontos zurücksetzen. Die Identität muss vorher unabhängig geprüft und das vorläufige Passwort über einen sicheren Kanal übermittelt werden; das Portal selbst kann die Identität nicht überprüfen. Alle bisherigen Sitzungen dieses Kontos werden beendet und das vorläufige Passwort muss nach der Anmeldung geändert werden.
 
 In den Listen und Details von Bewerbungen und Anträgen steht dieselbe achtstellige Vorgangs-ID wie in der Discord-Benachrichtigung. Beide Listen lassen sich nach dieser Kurz-ID oder der vollständigen Vorgangs-ID durchsuchen; bei gleichen Kurz-IDs erscheinen alle passenden Vorgänge.
 

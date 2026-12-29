@@ -90,28 +90,32 @@ test('Voranmeldungsalarm ist für alle Mitarbeiter ohne Patientendetails abrufba
 
 test('Antragsanhänge sind dauerhaft, begrenzt und nur für Berechtigte zugänglich', async (t) => {
   const { base, directory } = await fixture(t);
-  const create = (requestText) => request(base, '/api/applications', {
-    method: 'POST', body: { submissionType: 'Antrag', requestType: 'Beschwerde', requestText, firstName: 'Test', lastName: 'Person' },
+  const firstAccount = await request(base, '/api/applicant/register', { method: 'POST', body: { username: 'first', password: 'test-password-123' } });
+  const secondAccount = await request(base, '/api/applicant/register', { method: 'POST', body: { username: 'second', password: 'test-password-123' } });
+  const firstCookie = firstAccount.headers.get('set-cookie').split(';')[0];
+  const secondCookie = secondAccount.headers.get('set-cookie').split(';')[0];
+  const create = (requestText, cookie) => request(base, '/api/applications', {
+    method: 'POST', cookie, body: { submissionType: 'Antrag', requestType: 'Beschwerde', requestText, firstName: 'Test', lastName: 'Person' },
   });
-  const first = (await create('Erster Antrag')).body;
-  const second = (await create('Zweiter Antrag')).body;
+  const first = (await create('Erster Antrag', firstCookie)).body;
+  await create('Zweiter Antrag', secondCookie);
   const messages = `/api/applications/${first.id}/messages`;
   const attachment = { name: 'dokument.pdf', data: Buffer.from('%PDF-1.4\nTest').toString('base64') };
-  assert.equal((await request(base, messages, { method: 'POST', body: { attachment }, token: second.accessToken })).status, 401);
-  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: 'test.pdf', data: Buffer.from('<script>').toString('base64') } }, token: first.accessToken })).status, 400);
-  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: '../test.pdf', data: attachment.data } }, token: first.accessToken })).status, 400);
-  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: 'test.pdf', data: '!!!!' } }, token: first.accessToken })).status, 400);
-  assert.equal((await request(base, messages, { method: 'POST', body: { text: '' }, token: first.accessToken })).status, 400);
-  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: 'test.pdf', data: Buffer.alloc(512 * 1024 + 1).toString('base64') } }, token: first.accessToken })).status, 400);
-  const sent = await request(base, messages, { method: 'POST', body: { text: '', attachment }, token: first.accessToken });
+  assert.equal((await request(base, messages, { method: 'POST', body: { attachment }, cookie: secondCookie })).status, 401);
+  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: 'test.pdf', data: Buffer.from('<script>').toString('base64') } }, cookie: firstCookie })).status, 400);
+  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: '../test.pdf', data: attachment.data } }, cookie: firstCookie })).status, 400);
+  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: 'test.pdf', data: '!!!!' } }, cookie: firstCookie })).status, 400);
+  assert.equal((await request(base, messages, { method: 'POST', body: { text: '' }, cookie: firstCookie })).status, 400);
+  assert.equal((await request(base, messages, { method: 'POST', body: { attachment: { name: 'test.pdf', data: Buffer.alloc(512 * 1024 + 1).toString('base64') } }, cookie: firstCookie })).status, 400);
+  const sent = await request(base, messages, { method: 'POST', body: { text: '', attachment }, cookie: firstCookie });
   assert.equal(sent.status, 201);
   assert.equal(sent.body.attachment.name, attachment.name);
   assert.equal(sent.body.attachment.data, undefined);
   const download = `/api/applications/${first.id}/attachments/${sent.body.attachment.id}`;
-  assert.equal((await request(base, download, { token: second.accessToken })).status, 401);
+  assert.equal((await request(base, download, { cookie: secondCookie })).status, 401);
   assert.equal((await request(base, download)).status, 401);
-  assert.equal((await request(base, download, { token: first.accessToken })).body.data, attachment.data);
-  const retrieved = await request(base, messages, { token: first.accessToken });
+  assert.equal((await request(base, download, { cookie: firstCookie })).body.data, attachment.data);
+  const retrieved = await request(base, messages, { cookie: firstCookie });
   assert.equal(retrieved.body.messages[0].attachment.data, undefined);
 
   const setup = await request(base, '/api/setup', { method: 'POST', body: { username: 'admin', displayName: 'Test', password: 'test-password-123' } });
@@ -121,22 +125,24 @@ test('Antragsanhänge sind dauerhaft, begrenzt und nur für Berechtigte zugängl
   const reply = await request(base, messages, { method: 'POST', cookie, body: { attachment } });
   assert.equal(reply.status, 201);
   assert.equal(reply.body.authorType, 'staff');
-  assert.equal((await request(base, `/api/applications/${first.id}/attachments/${reply.body.attachment.id}`, { token: first.accessToken })).body.data, attachment.data);
+  assert.equal((await request(base, `/api/applications/${first.id}/attachments/${reply.body.attachment.id}`, { cookie: firstCookie })).body.data, attachment.data);
   const stored = JSON.parse(await fs.readFile(path.join(directory, 'data', 'clinic.json'), 'utf8'));
   assert.equal(stored.applications.find((item) => item.id === first.id).messages[0].attachment.data, attachment.data);
   for (let count = 2; count < 20; count++) {
-    assert.equal((await request(base, messages, { method: 'POST', token: first.accessToken, body: { attachment } })).status, 201);
+    assert.equal((await request(base, messages, { method: 'POST', cookie: firstCookie, body: { attachment } })).status, 201);
   }
-  assert.equal((await request(base, messages, { method: 'POST', token: first.accessToken, body: { attachment } })).status, 400);
-  const application = await request(base, '/api/applications', { method: 'POST', body: {
+  assert.equal((await request(base, messages, { method: 'POST', cookie: firstCookie, body: { attachment } })).status, 400);
+  const application = await request(base, '/api/applications', { method: 'POST', cookie: firstCookie, body: {
     firstName: 'Test', lastName: 'Person', department: 'Pflegedienst', motivation: 'Test',
   } });
-  assert.equal((await request(base, `/api/applications/${application.body.id}/messages`, { method: 'POST', token: application.body.accessToken, body: { attachment } })).status, 400);
+  assert.equal((await request(base, `/api/applications/${application.body.id}/messages`, { method: 'POST', cookie: firstCookie, body: { attachment } })).status, 400);
 });
 
 test('Antragsanhänge akzeptieren die Dateigrenze und setzen die Gesamtgrenze durch', async (t) => {
   const { base } = await fixture(t);
-  const created = await request(base, '/api/applications', { method: 'POST', body: {
+  const account = await request(base, '/api/applicant/register', { method: 'POST', body: { username: 'applicant', password: 'test-password-123' } });
+  const cookie = account.headers.get('set-cookie').split(';')[0];
+  const created = await request(base, '/api/applications', { method: 'POST', cookie, body: {
     submissionType: 'Antrag', requestType: 'Beschwerde', requestText: 'Test', firstName: 'Test', lastName: 'Person',
   } });
   const bytes = Buffer.alloc(512 * 1024);
@@ -144,10 +150,10 @@ test('Antragsanhänge akzeptieren die Dateigrenze und setzen die Gesamtgrenze du
   const attachment = { name: 'test.pdf', data: bytes.toString('base64') };
   const route = `/api/applications/${created.body.id}/messages`;
   for (let count = 0; count < 10; count++) {
-    assert.equal((await request(base, route, { method: 'POST', token: created.body.accessToken, body: { attachment } })).status, 201);
+    assert.equal((await request(base, route, { method: 'POST', cookie, body: { attachment } })).status, 201);
   }
   const extra = { name: 'extra.pdf', data: Buffer.from('%PDF-').toString('base64') };
-  const rejected = await request(base, route, { method: 'POST', token: created.body.accessToken, body: { attachment: extra } });
+  const rejected = await request(base, route, { method: 'POST', cookie, body: { attachment: extra } });
   assert.equal(rejected.status, 400);
   assert.match(rejected.body.error, /5 MB/);
 });

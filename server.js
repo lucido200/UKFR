@@ -13,6 +13,7 @@ const FLOORPLAN_FILE = path.join(PUBLIC_DIR, 'floorplans.json');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '127.0.0.1';
 const SESSION_MAX_AGE = 12 * 60 * 60 * 1000;
+const APPLICANT_SESSION_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
 const requestContext = new AsyncLocalStorage();
 const departments = [
   'Klinikleitung',
@@ -20,6 +21,7 @@ const departments = [
   'Pflegedienst',
   'Medizinisch-Technischer Dienst',
 ];
+const applicationDepartments = [...departments, 'Luftrettung', 'Rettungsdienst'];
 const departmentRoles = {
   'Klinikleitung': [
     'Klinikleitung',
@@ -90,7 +92,7 @@ function verifyPassword(password, salt, expected) {
 }
 
 function emptyStore() {
-  return { users: [], applications: [], patients: [], staff: [], prearrivals: [], sessions: [], consultDetails: {} };
+  return { users: [], applicantUsers: [], applicantSessions: [], applications: [], patients: [], staff: [], prearrivals: [], sessions: [], consultDetails: {} };
 }
 
 async function ensureDatabase() {
@@ -226,10 +228,17 @@ async function runWithDatabaseState(callback, response = null) {
 
 async function pruneExpiredSessions() {
   const activeSessions = (store.sessions || []).filter((session) => session.expiresAt > Date.now());
+  const activeApplicantSessions = (store.applicantSessions || []).filter((session) => session.expiresAt > Date.now());
+  let changed = false;
   if (activeSessions.length !== (store.sessions || []).length) {
     store.sessions = activeSessions;
-    await persist();
+    changed = true;
   }
+  if (activeApplicantSessions.length !== (store.applicantSessions || []).length) {
+    store.applicantSessions = activeApplicantSessions;
+    changed = true;
+  }
+  if (changed) await persist();
 }
 
 function addCalendarMonths(value, months) {
@@ -434,6 +443,8 @@ function applicantApplication(application) {
 }
 
 function applicantHasAccess(application, request) {
+  const account = currentApplicant(request);
+  if (account && !account.passwordChangeRequired && application.applicantUserId === account.id) return true;
   const supplied = request.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
   if (!supplied || !application.applicantAccessHash) return false;
   const actual = crypto.createHash('sha256').update(supplied).digest();
@@ -441,15 +452,39 @@ function applicantHasAccess(application, request) {
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
-function currentUser(request) {
-  const cookies = Object.fromEntries((request.headers.cookie || '').split(';').map((part) => {
+function requestCookies(request) {
+  return Object.fromEntries((request.headers.cookie || '').split(';').map((part) => {
     const separator = part.indexOf('=');
     return separator < 0 ? ['', ''] : [part.slice(0, separator).trim(), part.slice(separator + 1).trim()];
   }));
-  const token = cookies.ukf_session;
+}
+
+function currentUser(request) {
+  const token = requestCookies(request).ukf_session;
   const session = token && store.sessions?.find((item) => item.token === token);
   if (!session || session.expiresAt <= Date.now()) return null;
   return store.users.find((user) => user.id === session.userId) || null;
+}
+
+function currentApplicant(request) {
+  const token = requestCookies(request).ukf_applicant_session;
+  if (!token) return null;
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const session = (store.applicantSessions || []).find((item) => item.tokenHash === tokenHash);
+  if (!session || session.expiresAt <= Date.now()) return null;
+  return (store.applicantUsers || []).find((account) => account.id === session.userId) || null;
+}
+
+function publicApplicant(account) {
+  return { username: account.username, passwordChangeRequired: Boolean(account.passwordChangeRequired) };
+}
+
+function recordFailedApplicantLogin(account) {
+  account.failedLogins = (account.failedLogins || 0) + 1;
+  if (account.failedLogins >= 5) {
+    account.lockedUntil = Date.now() + 15 * 60 * 1000;
+    account.failedLogins = 0;
+  }
 }
 
 function hasRole(user, roles) {
@@ -525,9 +560,9 @@ function bedDisplayName(room, bedId) {
   return capacity > 1 ? `${room[0]} · ${room[1]} · Bett ${bedNumber}/${capacity}` : `${room[0]} · ${room[1]}`;
 }
 
-function cookie(value, maxAge) {
+function cookie(value, maxAge, name = 'ukf_session') {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-  return `ukf_session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
+  return `${name}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
 }
 
 function discordText(value, maxLength = 1000) {
@@ -661,6 +696,93 @@ async function handleApi(request, response, url) {
     return sendJson(response, 200, { user: user ? publicUser(user) : null });
   }
 
+  if (route === '/api/applicant/session' && method === 'GET') {
+    const account = currentApplicant(request);
+    return sendJson(response, 200, { user: account ? publicApplicant(account) : null });
+  }
+
+  if (['/api/applicant/register', '/api/applicant/login'].includes(route) && method === 'POST') {
+    const body = await readBody(request);
+    const username = typeof body?.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const password = body?.password;
+    store.applicantUsers ||= [];
+    let account = store.applicantUsers.find((entry) => entry.username === username);
+    if (route.endsWith('/register')) {
+      if (!/^[a-z0-9._-]{3,40}$/.test(username)) return sendJson(response, 400, { error: 'Der Benutzername muss 3 bis 40 Zeichen lang sein und darf nur Buchstaben, Zahlen, Punkt, Bindestrich und Unterstrich enthalten.' });
+      if (typeof password !== 'string' || password.length < 12 || password.length > 128) return sendJson(response, 400, { error: 'Das Passwort muss 12 bis 128 Zeichen lang sein.' });
+      if (account) return sendJson(response, 409, { error: 'Dieser Benutzername ist bereits vergeben.' });
+      account = { id: id(), username, ...hashPassword(password), createdAt: new Date().toISOString() };
+      store.applicantUsers.push(account);
+    } else {
+      if (account?.lockedUntil > Date.now()) return sendJson(response, 429, { error: 'Zu viele Anmeldeversuche. Bitte versuche es später erneut.' });
+      if (!account || typeof password !== 'string' || password.length > 128 || !verifyPassword(password, account.salt, account.hash)) {
+        if (account) {
+          recordFailedApplicantLogin(account);
+          await persist();
+        }
+        return sendJson(response, 401, { error: 'Benutzername oder Passwort ist falsch.' });
+      }
+      account.failedLogins = 0;
+      account.lockedUntil = 0;
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    store.applicantSessions ||= [];
+    store.applicantSessions.push({ tokenHash: crypto.createHash('sha256').update(token).digest('hex'), userId: account.id, expiresAt: Date.now() + APPLICANT_SESSION_MAX_AGE });
+    await persist();
+    return sendJson(response, route.endsWith('/register') ? 201 : 200, { user: publicApplicant(account) }, { 'Set-Cookie': cookie(token, APPLICANT_SESSION_MAX_AGE / 1000, 'ukf_applicant_session') });
+  }
+
+  if (route === '/api/applicant/logout' && method === 'POST') {
+    const token = requestCookies(request).ukf_applicant_session;
+    if (token) {
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      store.applicantSessions = (store.applicantSessions || []).filter((session) => session.tokenHash !== tokenHash);
+      await persist();
+    }
+    return sendJson(response, 200, { ok: true }, { 'Set-Cookie': cookie('', 0, 'ukf_applicant_session') });
+  }
+
+  if (route === '/api/applicant/password' && method === 'POST') {
+    const account = currentApplicant(request);
+    if (!account) return sendJson(response, 401, { error: 'Bitte melde dich mit deinem öffentlichen Konto an.' });
+    if (account.lockedUntil > Date.now()) return sendJson(response, 429, { error: 'Zu viele Anmeldeversuche. Bitte versuche es später erneut.' });
+    const body = await readBody(request);
+    if (typeof body?.currentPassword !== 'string' || body.currentPassword.length > 128 || !verifyPassword(body.currentPassword, account.salt, account.hash)) {
+      recordFailedApplicantLogin(account);
+      await persist();
+      return sendJson(response, 400, { error: 'Das bisherige Passwort ist falsch.' });
+    }
+    if (typeof body.newPassword !== 'string' || body.newPassword.length < 12 || body.newPassword.length > 128 || body.newPassword === body.currentPassword) {
+      return sendJson(response, 400, { error: 'Das neue Passwort muss 12 bis 128 Zeichen lang und vom bisherigen Passwort verschieden sein.' });
+    }
+    Object.assign(account, hashPassword(body.newPassword), { passwordChangeRequired: false, failedLogins: 0, lockedUntil: 0 });
+    const token = requestCookies(request).ukf_applicant_session;
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    store.applicantSessions = (store.applicantSessions || []).filter((session) => session.userId !== account.id || session.tokenHash === tokenHash);
+    await persist();
+    return sendJson(response, 200, { user: publicApplicant(account) });
+  }
+
+  if (route === '/api/applicant/reset-password' && method === 'POST') {
+    if (!isAdmin(user)) return sendJson(response, 403, { error: 'Nur die Administration darf öffentliche Konten zurücksetzen.' });
+    const body = await readBody(request);
+    if (body?.identityVerified !== true) return sendJson(response, 400, { error: 'Die Identität muss vor dem Zurücksetzen unabhängig geprüft werden.' });
+    const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const account = (store.applicantUsers || []).find((entry) => entry.username === username);
+    if (!account) return sendJson(response, 404, { error: 'Öffentliches Konto nicht gefunden.' });
+    if (typeof body.password !== 'string' || body.password.length < 12 || body.password.length > 128) return sendJson(response, 400, { error: 'Das vorläufige Passwort muss 12 bis 128 Zeichen lang sein.' });
+    Object.assign(account, hashPassword(body.password), { passwordChangeRequired: true, failedLogins: 0, lockedUntil: 0, passwordResetAt: new Date().toISOString(), passwordResetBy: user.id });
+    store.applicantSessions = (store.applicantSessions || []).filter((session) => session.userId !== account.id);
+    await persist();
+    return sendJson(response, 200, { ok: true });
+  }
+
+  if (route === '/api/applicant/applications' && method === 'GET') {
+    const account = currentApplicant(request);
+    if (!account || account.passwordChangeRequired) return sendJson(response, 401, { error: 'Bitte melde dich mit deinem öffentlichen Konto an und ändere gegebenenfalls dein Passwort.' });
+    return sendJson(response, 200, store.applications.filter((application) => application.applicantUserId === account.id).map(applicantApplication));
+  }
+
   if ((route === '/api/prearrivals' || route === '/api/prearrivals/status') && method === 'POST') {
     const apiKey = process.env.RETTUNGSDIENST_API_KEY;
     if (!apiKey || !apiKey.trim()) {
@@ -777,17 +899,38 @@ async function handleApi(request, response, url) {
     return sendJson(response, 201, { ok: true, id: prearrival.id, patientId: patient.id, status: prearrival.status, duplicate: false, message: 'Voranmeldung und Patientenakte wurden erstellt.' });
   }
 
+  if (route === '/api/application-departments' && method === 'GET') {
+    return sendJson(response, 200, store.openApplicationDepartments === undefined ? applicationDepartments : store.openApplicationDepartments);
+  }
+
+  if (route === '/api/application-departments' && method === 'PUT') {
+    if (!canManagePersonnel(user)) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+    const body = await readBody(request);
+    if (!body || !Array.isArray(body.departments) || body.departments.some((department) => !applicationDepartments.includes(department)) ||
+        new Set(body.departments).size !== body.departments.length) {
+      return sendJson(response, 400, { error: 'Ungültige Auswahl der Bewerbungsbereiche.' });
+    }
+    store.openApplicationDepartments = applicationDepartments.filter((department) => body.departments.includes(department));
+    await persist();
+    return sendJson(response, 200, store.openApplicationDepartments);
+  }
+
   if (route === '/api/applications' && method === 'POST') {
+    const account = currentApplicant(request);
+    if (!account || account.passwordChangeRequired) return sendJson(response, 401, { error: 'Bitte melde dich mit deinem öffentlichen Konto an und ändere gegebenenfalls dein Passwort.' });
     const body = await readBody(request);
     const submissionType = body.submissionType === 'Antrag' ? 'Antrag' : 'Bewerbung';
     const requestTypes = ['Beschwerde', 'Allgemeiner Antrag', 'Psychologisches Gutachten', 'Sonstiges Anliegen'];
-    if (submissionType === 'Bewerbung' && ![...departments, 'Luftrettung', 'Rettungsdienst'].includes(body.department)) {
+    if (submissionType === 'Bewerbung' && !applicationDepartments.includes(body.department)) {
       return sendJson(response, 400, { error: 'Ungültiger gewünschter Bereich.' });
+    }
+    const openDepartments = store.openApplicationDepartments === undefined ? applicationDepartments : store.openApplicationDepartments;
+    if (submissionType === 'Bewerbung' && !openDepartments.includes(body.department)) {
+      return sendJson(response, 400, { error: 'Für diesen Bereich werden aktuell keine Bewerbungen angenommen. Bitte aktualisiere die Seite und wähle einen geöffneten Bereich.' });
     }
     if (submissionType === 'Antrag' && !requestTypes.includes(body.requestType)) {
       return sendJson(response, 400, { error: 'Ungültige Antragsart.' });
     }
-    const accessToken = crypto.randomBytes(32).toString('hex');
     const application = {
       id: id(), firstName: requiredText(body.firstName, 'Vorname', 80),
       lastName: requiredText(body.lastName, 'Nachname', 80),
@@ -798,7 +941,7 @@ async function handleApi(request, response, url) {
       experience: String(body.experience || '').slice(0, 2000),
       motivation: requiredText(submissionType === 'Antrag' ? body.requestText : body.motivation, submissionType === 'Antrag' ? 'Anliegen' : 'Motivation', 4000),
       status: 'Eingegangen', internalNote: '', interviewAt: '', messages: [],
-      applicantAccessHash: crypto.createHash('sha256').update(accessToken).digest('hex'),
+      applicantUserId: account.id,
       createdAt: new Date().toISOString(),
     };
     store.applications.unshift(application);
@@ -812,7 +955,6 @@ async function handleApi(request, response, url) {
     return sendJson(response, 201, {
       ok: true,
       id: application.id,
-      accessToken,
       message: submissionType === 'Antrag' ? 'Dein Antrag wurde an den zuständigen Fachdienst übermittelt.' : 'Deine Bewerbung ist bei der Personalverwaltung eingegangen.',
     });
   }
@@ -821,8 +963,9 @@ async function handleApi(request, response, url) {
   if (applicationMessagesMatch && ['GET', 'POST'].includes(method)) {
     const application = store.applications.find((item) => item.id === applicationMessagesMatch[1]);
     if (!application) return sendJson(response, 404, { error: 'Vorgang nicht gefunden.' });
-    const staffAccess = canManageSubmission(user, application);
-    if (!staffAccess && !applicantHasAccess(application, request)) {
+    const applicantAccess = applicantHasAccess(application, request);
+    const staffAccess = canManageSubmission(user, application) && !(applicantAccess && request.headers['x-applicant-portal'] === '1');
+    if (!staffAccess && !applicantAccess) {
       return sendJson(response, 401, { error: 'Der Zugangscode ist ungültig oder abgelaufen.' });
     }
     if (method === 'GET') {
@@ -1007,7 +1150,7 @@ async function handleApi(request, response, url) {
     if (!updatedApplication.firstName || !updatedApplication.lastName || (updatedApplication.submissionType !== 'Antrag' && (!updatedApplication.department || !updatedApplication.motivation))) {
       return sendJson(response, 400, { error: 'Vor- und Nachname sowie alle Bewerbungspflichtfelder müssen ausgefüllt sein.' });
     }
-    if (updatedApplication.submissionType !== 'Antrag' && ![...departments, 'Luftrettung', 'Rettungsdienst'].includes(updatedApplication.department)) {
+    if (updatedApplication.submissionType !== 'Antrag' && !applicationDepartments.includes(updatedApplication.department)) {
       return sendJson(response, 400, { error: 'Ungültiger gewünschter Bereich.' });
     }
     updatedApplication.updatedAt = new Date().toISOString();

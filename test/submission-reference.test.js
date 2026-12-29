@@ -40,6 +40,28 @@ function createPortal() {
   return { context, listeners, allListeners, app, modalRoot, input, storage };
 }
 
+test('Bewerbungsformular und Verwaltung zeigen nur freigegebene Bereiche', () => {
+  const { context } = createPortal();
+  vm.runInContext("state.applicantUser = { username: 'test' }; state.openApplicationDepartments = ['Pflegedienst', 'Rettungsdienst'];", context);
+  const publicForm = vm.runInContext('publicApplicationPanel()', context);
+  assert.match(publicForm, /<option>Pflegedienst<\/option>/);
+  assert.match(publicForm, /<option>Rettungsdienst<\/option>/);
+  assert.doesNotMatch(publicForm, /<option>Ärztlicher Dienst<\/option>/);
+  const settings = vm.runInContext('applicationsView()', context);
+  assert.match(settings, /value="Pflegedienst" checked/);
+  assert.match(settings, /value="Ärztlicher Dienst" >/);
+  vm.runInContext("state.openApplicationDepartments = [];", context);
+  const closed = vm.runInContext('publicApplicationPanel()', context);
+  assert.match(closed, /Zurzeit werden keine Bewerbungen angenommen/);
+  assert.match(closed, /type="submit" disabled/);
+  vm.runInContext("state.publicSubmissionType = 'Antrag';", context);
+  assert.doesNotMatch(vm.runInContext('publicApplicationPanel()', context), /type="submit" disabled/);
+  vm.runInContext("state.user = { role: 'klinik', canManagePersonnel: true };", context);
+  assert.doesNotMatch(vm.runInContext('applicationsView()', context), /applicant-reset-form/);
+  vm.runInContext("state.user = { role: 'admin' };", context);
+  assert.match(vm.runInContext('applicationsView()', context), /applicant-reset-form/);
+});
+
 test('Personalverwaltung erscheint nur mit Zusatzrolle oder Administratorrechten', () => {
   const { context, modalRoot } = createPortal();
   vm.runInContext("state.user = { role: 'klinik', canManagePersonnel: false };", context);

@@ -6,17 +6,17 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-async function fixture(t, seedStaff = [], seedUsers = []) {
+async function fixture(t, seedStaff = [], seedUsers = [], seedApplications = []) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ukf-website-test-'));
   await fs.mkdir(path.join(directory, 'public'));
   const source = await fs.readFile(path.join(__dirname, '..', 'server.js'), 'utf8');
   const serverPath = path.join(directory, 'server.js');
   await fs.writeFile(serverPath, source.replace("require('@neondatabase/serverless')", `require(${JSON.stringify(require.resolve('@neondatabase/serverless'))})`));
   await fs.copyFile(path.join(__dirname, '..', 'public', 'floorplans.json'), path.join(directory, 'public', 'floorplans.json'));
-  if (seedStaff.length || seedUsers.length) {
+  if (seedStaff.length || seedUsers.length || seedApplications.length) {
     await fs.mkdir(path.join(directory, 'data'));
     await fs.writeFile(path.join(directory, 'data', 'clinic.json'), JSON.stringify({
-      users: seedUsers, applications: [], patients: [], staff: seedStaff, prearrivals: [], sessions: [], consultDetails: {},
+      users: seedUsers, applications: seedApplications, patients: [], staff: seedStaff, prearrivals: [], sessions: [], consultDetails: {},
     }));
   }
   const environment = {};
@@ -36,24 +36,124 @@ async function fixture(t, seedStaff = [], seedUsers = []) {
     delete require.cache[require.resolve(serverPath)];
     await fs.rm(directory, { recursive: true, force: true });
   });
-  let cookie = '';
-  async function request(route, method = 'GET', body) {
+  function newClient() {
+    const cookies = new Map();
+    return async function request(route, method = 'GET', body, extraHeaders = {}) {
     const response = await fetch(`http://127.0.0.1:${server.address().port}${route}`, {
       method,
-      headers: { ...(cookie ? { Cookie: cookie } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { ...(cookies.size ? { Cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join('; ') } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extraHeaders },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const setCookie = response.headers.get('set-cookie');
-    if (setCookie) cookie = setCookie.split(';')[0];
+    if (setCookie) {
+      const [name, value] = setCookie.split(';')[0].split('=');
+      if (value) cookies.set(name, value);
+      else cookies.delete(name);
+    }
     return { status: response.status, body: await response.json() };
+    };
   }
+  const request = newClient();
   if (seedUsers.length) {
     assert.equal((await request('/api/login', 'POST', { username: 'admin', password: 'test-password-123' })).status, 200);
   } else {
     assert.equal((await request('/api/setup', 'POST', { username: 'admin', displayName: 'Test', password: 'test-password-123' })).status, 201);
   }
-  return { request, directory };
+  return { request, newClient, directory };
 }
+
+async function registerApplicant(request, username = 'applicant') {
+  return request('/api/applicant/register', 'POST', { username, password: 'test-password-123' });
+}
+
+test('Öffentliche Konten speichern Vorgänge getrennt und erlauben keinen Mitarbeiterzugriff', async (t) => {
+  const legacyToken = 'legacy-fictional-token';
+  const legacy = { id: 'legacy-id', firstName: 'Alt', lastName: 'Test', submissionType: 'Antrag',
+    requestType: 'Beschwerde', status: 'Eingegangen', messages: [], createdAt: new Date().toISOString(),
+    applicantAccessHash: crypto.createHash('sha256').update(legacyToken).digest('hex') };
+  const { request: admin, newClient, directory } = await fixture(t, [], [], [legacy]);
+  const alice = newClient();
+  const bob = newClient();
+  const body = { firstName: 'Test', lastName: 'Person', department: 'Pflegedienst', motivation: 'Test' };
+  assert.equal((await alice('/api/applications', 'POST', body)).status, 401);
+  assert.equal((await registerApplicant(alice, 'alice')).status, 201);
+  assert.equal((await registerApplicant(bob, 'alice')).status, 409);
+  assert.equal((await registerApplicant(bob, 'bob')).status, 201);
+  assert.equal((await alice('/api/session')).body.user, null);
+  assert.equal((await alice('/api/login', 'POST', { username: 'alice', password: 'test-password-123' })).status, 401);
+  assert.equal((await alice('/api/patients')).status, 401);
+  const created = await alice('/api/applications', 'POST', body);
+  assert.equal(created.status, 201);
+  assert.equal(created.body.accessToken, undefined);
+  const route = `/api/applications/${created.body.id}/messages`;
+  assert.equal((await bob(route)).status, 401);
+  assert.equal((await alice(route, 'POST', { text: 'Nachricht' })).status, 201);
+  assert.equal((await bob('/api/applicant/applications')).body.length, 0);
+  assert.equal((await alice('/api/applicant/applications')).body.length, 1);
+  assert.equal((await alice('/api/applications/legacy-id/messages')).status, 401);
+  assert.equal((await alice('/api/applications/legacy-id/messages', 'GET', undefined, { Authorization: `Bearer ${legacyToken}` })).status, 200);
+  await alice('/api/applicant/logout', 'POST');
+  assert.equal((await alice(route)).status, 401);
+  const otherBrowser = newClient();
+  assert.equal((await otherBrowser('/api/applicant/login', 'POST', { username: 'alice', password: 'test-password-123' })).status, 200);
+  assert.equal((await otherBrowser('/api/applicant/applications')).body[0].id, created.body.id);
+  assert.equal((await otherBrowser(route)).body.messages[0].text, 'Nachricht');
+  await admin('/api/applicant/login', 'POST', { username: 'alice', password: 'test-password-123' });
+  assert.equal((await admin(route, 'POST', { text: 'Als bewerbende Person' }, { 'X-Applicant-Portal': '1' })).body.authorType, 'applicant');
+  const stored = JSON.parse(await fs.readFile(path.join(directory, 'data', 'clinic.json'), 'utf8'));
+  assert.equal(stored.applicantUsers.find((item) => item.username === 'alice').password, undefined);
+  assert.equal(stored.applicantSessions[0].token, undefined);
+  const hr = (await admin('/api/users', 'POST', { username: 'hr', displayName: 'Personal', password: 'test-password-123' })).body;
+  await admin('/api/staff', 'POST', { name: 'Personal', department: 'Pflegedienst', role: 'Pflegefachkraft', userId: hr.id, personnelManagement: true });
+  const personnel = newClient();
+  await personnel('/api/login', 'POST', { username: 'hr', password: 'test-password-123' });
+  assert.equal((await personnel('/api/applicant/reset-password', 'POST', { username: 'alice', password: 'temporary-password', identityVerified: true })).status, 403);
+  assert.equal((await admin('/api/applicant/reset-password', 'POST', { username: 'alice', password: 'temporary-password', identityVerified: false })).status, 400);
+  assert.equal((await bob('/api/applicant/reset-password', 'POST', { username: 'alice', password: 'temporary-password', identityVerified: true })).status, 403);
+  assert.equal((await admin('/api/applicant/reset-password', 'POST', { username: 'alice', password: 'temporary-password', identityVerified: true })).status, 200);
+  assert.equal((await otherBrowser(route)).status, 401);
+  assert.equal((await otherBrowser('/api/applicant/login', 'POST', { username: 'alice', password: 'test-password-123' })).status, 401);
+  assert.equal((await otherBrowser('/api/applicant/login', 'POST', { username: 'alice', password: 'temporary-password' })).body.user.passwordChangeRequired, true);
+  assert.equal((await otherBrowser('/api/applicant/applications')).status, 401);
+  assert.equal((await otherBrowser(route)).status, 401);
+  assert.equal((await otherBrowser('/api/applicant/password', 'POST', { currentPassword: 'temporary-password', newPassword: 'new-password-123' })).status, 200);
+  assert.equal((await otherBrowser(route)).status, 200);
+  assert.equal((await admin('/api/applications')).body[0].id, created.body.id);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    assert.equal((await bob('/api/applicant/login', 'POST', { username: 'bob', password: 'wrong-password' })).status, 401);
+  }
+  assert.equal((await bob('/api/applicant/login', 'POST', { username: 'bob', password: 'test-password-123' })).status, 429);
+});
+
+test('Personalverwaltung steuert offene Bewerbungsbereiche, ohne bestehende Vorgänge zu ändern', async (t) => {
+  const { request, directory } = await fixture(t);
+  assert.equal((await registerApplicant(request)).status, 201);
+  const original = (await request('/api/application-departments')).body;
+  assert.deepEqual(original, ['Klinikleitung', 'Ärztlicher Dienst', 'Pflegedienst', 'Medizinisch-Technischer Dienst', 'Luftrettung', 'Rettungsdienst']);
+  const application = { firstName: 'Test', lastName: 'Person', department: 'Pflegedienst', motivation: 'Test' };
+  const existing = await request('/api/applications', 'POST', application);
+  assert.equal(existing.status, 201);
+  assert.equal((await request('/api/application-departments', 'PUT', { departments: ['Unbekannt'] })).status, 400);
+  assert.equal((await request('/api/application-departments', 'PUT', { departments: ['Pflegedienst', 'Pflegedienst'] })).status, 400);
+  assert.deepEqual((await request('/api/application-departments', 'PUT', { departments: ['Rettungsdienst'] })).body, ['Rettungsdienst']);
+  assert.equal((await request('/api/applications', 'POST', application)).status, 400);
+  assert.equal((await request('/api/applications', 'POST', { ...application, department: 'Rettungsdienst' })).status, 201);
+  assert.equal((await request(`/api/applications/${existing.body.id}`, 'PATCH', { status: 'In Prüfung' })).status, 200);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, 'data', 'clinic.json'), 'utf8')).openApplicationDepartments, ['Rettungsdienst']);
+
+  const hr = (await request('/api/users', 'POST', { username: 'hr', displayName: 'Personal', password: 'test-password-123' })).body;
+  await request('/api/staff', 'POST', { name: 'Personal', department: 'Pflegedienst', role: 'Pflegefachkraft', userId: hr.id, personnelManagement: true });
+  await request('/api/login', 'POST', { username: 'hr', password: 'test-password-123' });
+  assert.deepEqual((await request('/api/application-departments', 'PUT', { departments: [] })).body, []);
+  assert.equal((await request('/api/applications', 'POST', { ...application, department: 'Rettungsdienst' })).status, 400);
+  assert.equal((await request('/api/applications', 'POST', { ...application, submissionType: 'Antrag', requestType: 'Sonstiges Anliegen', requestText: 'Test' })).status, 201);
+  await request('/api/logout', 'POST');
+  assert.deepEqual((await request('/api/application-departments')).body, []);
+  assert.equal((await request('/api/application-departments', 'PUT', { departments: original })).status, 403);
+  await request('/api/login', 'POST', { username: 'admin', password: 'test-password-123' });
+  assert.deepEqual((await request('/api/application-departments', 'PUT', { departments: original })).body, original);
+  assert.equal((await request('/api/applications', 'POST', application)).status, 201);
+});
 
 test('Bestehende Personalkonten werden abhängig von der Personalverknüpfung umgestellt', async (t) => {
   const salt = 'fictional-test-salt';
@@ -220,6 +320,7 @@ test('Mehrere Fachrichtungen steuern Konsile, OP und Anträge und erhalten alte 
 
 test('Abgelehnte Änderungen bleiben auch nach späterem Speichern unverändert', async (t) => {
   const { request, directory } = await fixture(t);
+  await registerApplicant(request);
   const patient = (await request('/api/patients', 'POST', {
     firstName: 'Test', lastName: 'Patient', roomId: '7', bedId: '7-1', destinationCategory: 'Schockraum',
   })).body;
@@ -278,6 +379,7 @@ test('Gleiche Vitalmessungen werden erneut protokolliert', async (t) => {
 
 test('Parallele lokale Schreibvorgänge speichern alle Vorgänge', async (t) => {
   const { request, directory } = await fixture(t);
+  await registerApplicant(request);
   const results = await Promise.all(Array.from({ length: 10 }, (_, index) => request('/api/applications', 'POST', {
     firstName: 'Parallel', lastName: `Test${index}`, department: 'Pflegedienst', motivation: 'Test',
   })));
