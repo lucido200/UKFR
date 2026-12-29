@@ -21,6 +21,7 @@ const state = {
   prearrivals: [],
   staff: [],
   users: [],
+  workflows: { tasks: [], handoffs: [], checklistTemplates: [], checklists: [], shifts: [], notifications: [], activity: [], staff: [] },
   floorPlan: null,
   floorId: 'eg',
   selectedRoomId: null,
@@ -305,11 +306,12 @@ const navigation = [
   { id: 'applications', label: 'Bewerbungen', symbol: 'BW', roles: ['admin', 'klinik'], permission: 'canManagePersonnel' },
   { id: 'requests', label: 'Anträge', symbol: 'AN', roles: ['admin', 'klinik'], permission: 'canManageRequests' },
   { id: 'staff', label: 'Personal', symbol: 'PE', roles: ['admin', 'klinik'], permission: 'canManagePersonnel' },
+  { id: 'workflows', label: 'Abläufe', symbol: 'AB', roles: ['admin', 'klinik'] },
   { id: 'users', label: 'Benutzerkonten', symbol: 'BK', roles: ['admin'] },
   { id: 'wiki', label: 'Medikamenten-Wiki', symbol: 'WI', roles: ['admin', 'klinik'] },
 ];
 const navigationSections = [
-  { id: 'start', label: 'Arbeitsplatz', shortLabel: 'Start', items: ['dashboard'] },
+  { id: 'start', label: 'Arbeitsplatz', shortLabel: 'Start', items: ['dashboard', 'workflows'] },
   { id: 'versorgung', label: 'Patientenversorgung', shortLabel: 'Versorgung', items: ['patients', 'floorplan', 'surgeries', 'prearrivals', 'consults'] },
   { id: 'verwaltung', label: 'Personal & Verwaltung', shortLabel: 'Verwaltung', items: ['applications', 'requests', 'staff', 'users'] },
   { id: 'wissen', label: 'Fachwissen', shortLabel: 'Wissen', items: ['wiki'] },
@@ -727,6 +729,7 @@ function dashboardView() {
   const availableApps = navigationForCurrentUser();
   const appDescriptions = {
     dashboard: 'Übersicht',
+    workflows: 'Aufgaben, Übergaben, Dienstplan',
     patients: 'Akten & Aufnahme',
     floorplan: 'Gebäude & Belegung',
     surgeries: 'Eingriffe',
@@ -1016,6 +1019,49 @@ function usersView() {
   return `${pageHeading('Administration', 'Benutzerkonten', 'Zugriff auf sensible Patienten- und Personaldaten vergeben.', button('Konto anlegen', 'add-user', '+'))}<div class="notice-strip" style="margin-bottom:14px">Konten werden in der jeweiligen Personalakte ausdrücklich zugeordnet. Ein Konto kann höchstens einer Personalakte zugeordnet werden.</div>${rows}`;
 }
 
+function workflowPanel(title, hint, content, className = '') {
+  return `<section class="panel workflow-panel ${className}"><header class="panel-head"><h2>${title}</h2><small>${hint}</small></header><div class="panel-body">${content}</div></section>`;
+}
+
+function workflowsView() {
+  const workflows = state.workflows;
+  const activeStaff = workflows.staff.map((person) => ({
+    value: person.id,
+    label: `${person.name} · ${person.department}`,
+  }));
+  const tasks = workflows.tasks.map((task) => {
+    const overdue = task.dueAt && Date.parse(task.dueAt) < Date.now() && task.status !== 'Erledigt';
+    return `<article class="workflow-item"><div class="workflow-item-head"><div><strong>${escapeHtml(task.title)}</strong><small>${escapeHtml(task.description || 'Keine Zusatzdetails')}</small></div><span class="badge ${task.priority === 'Hoch' ? 'alert' : task.priority === 'Niedrig' ? 'warn' : ''}">${escapeHtml(task.priority)}</span></div><div class="workflow-meta"><span>${task.assignedName ? `Zuständig: ${escapeHtml(task.assignedName)}` : 'Noch nicht zugewiesen'}</span><span class="${overdue ? 'workflow-overdue' : ''}">${task.dueAt ? `Frist: ${formatDate(task.dueAt, true)}` : 'Keine Frist'}</span></div><label class="workflow-status">Status<select data-workflow-task-status="${escapeHtml(task.id)}"><option ${task.status === 'Offen' ? 'selected' : ''}>Offen</option><option ${task.status === 'In Bearbeitung' ? 'selected' : ''}>In Bearbeitung</option><option ${task.status === 'Erledigt' ? 'selected' : ''}>Erledigt</option></select></label></article>`;
+  }).join('') || '<div class="empty-state"><strong>Keine offenen Aufgaben</strong>Neue Aufgaben erscheinen hier.</div>';
+  const handoffs = workflows.handoffs.map((handoff) => {
+    const acknowledged = handoff.acknowledgements?.some((entry) => entry.userId === state.user.id);
+    return `<article class="workflow-item"><div class="workflow-item-head"><div><strong>${escapeHtml(handoff.title)}</strong><small>${escapeHtml(handoff.shift)} · von ${escapeHtml(handoff.createdBy)} · ${formatDate(handoff.createdAt, true)}</small></div><span class="badge">${handoff.acknowledgements?.length || 0} bestätigt</span></div><p class="workflow-note">${escapeHtml(handoff.note)}</p>${acknowledged ? '<span class="workflow-confirmed">Übergabe von dir bestätigt</span>' : `<button class="button secondary small" type="button" data-workflow-ack="${escapeHtml(handoff.id)}">Übergabe bestätigen</button>`}</article>`;
+  }).join('') || '<div class="empty-state"><strong>Noch keine Übergaben</strong>Erfasse offene Punkte für die nächste Schicht.</div>';
+  const templates = workflows.checklistTemplates.map((template) => `<article class="workflow-item"><div class="workflow-item-head"><div><strong>${escapeHtml(template.title)}</strong><small>${template.items.length} Schritte · erstellt von ${escapeHtml(template.createdBy)}</small></div><button class="button secondary small" type="button" data-workflow-start-checklist="${escapeHtml(template.id)}">Starten</button></div><ul class="workflow-template-steps">${template.items.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul></article>`).join('') || '<div class="empty-state"><strong>Keine Vorlagen vorhanden</strong>Erstelle eine wiederverwendbare Checkliste.</div>';
+  const checklists = workflows.checklists.map((checklist) => {
+    const complete = checklist.items.filter((item) => item.done).length;
+    return `<article class="workflow-item"><div class="workflow-item-head"><div><strong>${escapeHtml(checklist.title)}</strong><small>Gestartet von ${escapeHtml(checklist.createdBy)} · ${complete}/${checklist.items.length} erledigt</small></div><span class="badge">${Math.round((complete / checklist.items.length) * 100)}%</span></div><div class="workflow-checklist">${checklist.items.map((item) => `<label class="check-label"><input type="checkbox" data-workflow-checklist="${escapeHtml(checklist.id)}" data-workflow-checklist-item="${escapeHtml(item.id)}" ${item.done ? 'checked' : ''}> <span class="${item.done ? 'workflow-done' : ''}">${escapeHtml(item.label)}</span></label>`).join('')}</div></article>`;
+  }).join('') || '<div class="empty-state"><strong>Keine aktiven Checklisten</strong>Starte eine Vorlage, um Schritte abzuarbeiten.</div>';
+  const shifts = [...workflows.shifts].sort((left, right) => left.date.localeCompare(right.date) || left.period.localeCompare(right.period)).map((shift) => `<article class="workflow-item workflow-shift"><div><strong>${formatDate(shift.date)} · ${escapeHtml(shift.period)}</strong><small>${escapeHtml(shift.staffName)} · ${escapeHtml(shift.department)}${shift.role ? ` · ${escapeHtml(shift.role)}` : ''}</small></div></article>`).join('') || '<div class="empty-state"><strong>Noch keine Dienste geplant</strong>Trage Dienste für aktive Mitarbeitende ein.</div>';
+  const notifications = workflows.notifications.map((notification) => `<article class="workflow-notification ${notification.readAt ? '' : 'unread'}"><div><strong>${escapeHtml(notification.title)}</strong><small>${formatDate(notification.createdAt, true)}</small></div>${notification.readAt ? '<span class="workflow-confirmed">Gelesen</span>' : `<button class="text-button" type="button" data-workflow-read="${escapeHtml(notification.id)}">Als gelesen markieren</button>`}</article>`).join('') || '<div class="empty-state"><strong>Keine Benachrichtigungen</strong>Zuweisungen und Übergaben erscheinen hier.</div>';
+  const activity = workflows.activity.map((entry) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(entry.type)} · ${escapeHtml(entry.title)}</strong><span>${escapeHtml(entry.by)}</span><small>${formatDate(entry.at, true)}</small></div></div>`).join('') || '<div class="empty-state"><strong>Noch keine Aktivitäten</strong>Änderungen an Abläufen werden hier protokolliert.</div>';
+  const openTasks = workflows.tasks.filter((task) => task.status !== 'Erledigt').length;
+  const unreadNotifications = workflows.notifications.filter((notification) => !notification.readAt).length;
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return `${pageHeading('Arbeitsplatz', 'Arbeitsabläufe', 'Aufgaben, Schichtübergaben, Checklisten, Dienste und persönliche Meldungen an einem Ort.')}
+    <div class="notice-strip" style="margin-bottom:14px">Abläufe sind für Mitarbeitende sichtbar. Bitte keine Patientennamen, Diagnosen oder sonstigen medizinischen Angaben in Aufgaben, Übergaben oder Checklisten eintragen.</div>
+    <div class="workflow-summary">${stat('Offene Aufgaben', openTasks, openTasks ? 'amber' : '')}${stat('Ungelesene Meldungen', unreadNotifications, unreadNotifications ? 'coral' : '')}${stat('Aktive Checklisten', workflows.checklists.length)}</div>
+    <div class="workflow-grid">
+      ${workflowPanel('Aufgaben & Wiedervorlagen', 'Zuständigkeit und Frist im Blick', `<form id="workflow-task-form" class="workflow-form">${field('Aufgabe', 'title', { id: 'workflow-task-title', required: true, maxLength: 120 })}${field('Zuständig', 'assignedStaffId', { type: 'select', choices: activeStaff })}${field('Frist', 'dueAt', { type: 'datetime-local' })}${field('Priorität', 'priority', { choices: ['Niedrig', 'Mittel', 'Hoch'] })}${field('Zusatzdetails', 'description', { type: 'textarea', full: true, maxLength: 2000 })}<button class="button small" type="submit">Aufgabe anlegen</button></form><div class="workflow-list">${tasks}</div>`, 'workflow-wide')}
+      ${workflowPanel('Schichtübergabe', 'Offene Punkte nachvollziehbar übergeben', `<form id="workflow-handoff-form" class="workflow-form">${field('Schicht', 'shift', { required: true, choices: ['Frühdienst', 'Spätdienst', 'Nachtdienst', 'Sonderdienst'] })}${field('Überschrift', 'title', { id: 'workflow-handoff-title', required: true, maxLength: 120 })}${field('Übergabenotiz', 'note', { type: 'textarea', required: true, full: true, maxLength: 4000 })}<button class="button small" type="submit">Übergabe veröffentlichen</button></form><div class="workflow-list">${handoffs}</div>`)}
+      ${workflowPanel('Checklisten & SOPs', 'Vorlagen wiederverwenden, Schritte abhaken', `<form id="workflow-template-form" class="workflow-form">${field('Vorlagenname', 'title', { id: 'workflow-template-title', required: true, maxLength: 120 })}${field('Schritte (eine Zeile pro Schritt)', 'steps', { type: 'textarea', required: true, full: true, maxLength: 3200, placeholder: 'z. B. Übergabe dokumentieren' })}<button class="button small" type="submit">Vorlage speichern</button></form><h3 class="section-title">Vorlagen</h3><div class="workflow-list">${templates}</div><h3 class="section-title">Aktive Checklisten</h3><div class="workflow-list">${checklists}</div>`)}
+      ${workflowPanel('Dienstplanung', 'Dienste aktiver Mitarbeitender', `<form id="workflow-shift-form" class="workflow-form">${field('Datum', 'date', { type: 'date', required: true, value: today })}${field('Dienst', 'period', { required: true, choices: ['Frühdienst', 'Spätdienst', 'Nachtdienst', 'Sonderdienst'] })}${field('Mitarbeitende Person', 'staffId', { type: 'select', required: true, choices: activeStaff })}${field('Funktion im Dienst', 'role', { maxLength: 100 })}<button class="button small" type="submit" ${activeStaff.length ? '' : 'disabled'}>Dienst eintragen</button></form><div class="workflow-list">${shifts}</div>`)}
+      ${workflowPanel('Meine Meldungen', `${unreadNotifications} ungelesen`, `<div class="workflow-list">${notifications}</div>`)}
+      ${workflowPanel('Aktivitätsverlauf', 'Letzte 100 Ablaufänderungen', `<div class="history-list">${activity}</div>`)}
+    </div>`;
+}
+
 function wikiView() {
   const query = state.wikiQuery.trim().toLowerCase();
   const names = Object.keys(medicationWiki).filter((name) => {
@@ -1039,7 +1085,7 @@ function render() {
     app.innerHTML = publicApplication();
     return;
   }
-  const content = ({ dashboard: dashboardView, patients: patientsView, floorplan: floorPlanView, surgeries: surgeriesView, wiki: wikiView, applications: applicationsView, requests: requestsView, consults: consultsView, prearrivals: prearrivalsView, staff: staffView, users: usersView }[state.view] || dashboardView)();
+  const content = ({ dashboard: dashboardView, patients: patientsView, floorplan: floorPlanView, surgeries: surgeriesView, wiki: wikiView, applications: applicationsView, requests: requestsView, consults: consultsView, prearrivals: prearrivalsView, staff: staffView, workflows: workflowsView, users: usersView }[state.view] || dashboardView)();
   app.innerHTML = layout(content);
 }
 
@@ -1073,6 +1119,8 @@ async function loadView(view = state.view) {
       } else {
         state.staff = await api('/api/staff');
       }
+    } else if (view === 'workflows') {
+      state.workflows = await api('/api/workflows');
     } else if (view === 'users') {
       state.users = await api('/api/users');
     }
@@ -1091,19 +1139,20 @@ function modal(title, content, narrow = false, eyebrow = 'Klinikportal') {
 
 function field(label, name, options = {}) {
   const { type = 'text', required = false, value = '', placeholder = '', full = false, choices = [], min = '', step = '', maxLength = '' } = options;
+  const controlId = options.id || `field-${name}`;
   const xabcdeField = /^rescue([XABCDE])$/.exec(name);
   if (xabcdeField) return xABCDESectionMarkup(xabcdeField[1].toLowerCase(), name, value);
   const resolvedStep = step || (type === 'datetime-local' ? '60' : '');
-  const common = `lang="de" id="field-${name}" name="${name}" ${required ? 'required' : ''} ${min ? `min="${min}"` : ''} ${resolvedStep ? `step="${resolvedStep}"` : ''} ${maxLength ? `maxlength="${maxLength}"` : ''}`;
+  const common = `lang="de" id="${escapeHtml(controlId)}" name="${name}" ${required ? 'required' : ''} ${min ? `min="${min}"` : ''} ${resolvedStep ? `step="${resolvedStep}"` : ''} ${maxLength ? `maxlength="${maxLength}"` : ''}`;
   let control;
-  if (choices.length) control = `<select ${common}><option value="">Bitte auswählen</option>${choices.map((choice) => {
+  if (choices.length || type === 'select') control = `<select ${common}><option value="">Bitte auswählen</option>${choices.map((choice) => {
     const optionValue = typeof choice === 'string' ? choice : choice.value;
     const optionLabel = typeof choice === 'string' ? choice : choice.label;
     return `<option value="${escapeHtml(optionValue)}" ${String(optionValue) === String(value) ? 'selected' : ''}>${escapeHtml(optionLabel)}</option>`;
   }).join('')}</select>`;
   else if (type === 'textarea') control = `<textarea ${common} placeholder="${escapeHtml(placeholder)}">${escapeHtml(value)}</textarea>`;
   else control = `<input ${common} type="${type}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}">`;
-  return `<div class="field ${full ? 'full' : ''}"><label for="field-${name}">${label}${required ? ' *' : ''}</label>${control}</div>`;
+  return `<div class="field ${full ? 'full' : ''}"><label for="${escapeHtml(controlId)}">${label}${required ? ' *' : ''}</label>${control}</div>`;
 }
 
 function formSection(title, fields) {
@@ -1830,6 +1879,23 @@ async function submitForm(form) {
     document.querySelector('#modal-root').innerHTML = '';
     await loadView('consults');
     showToast('Konsil wurde aktualisiert.');
+  } else if (form.id === 'workflow-task-form') {
+    await api('/api/workflows/tasks', { method: 'POST', body: data });
+    await loadView('workflows');
+    showToast('Aufgabe wurde angelegt.');
+  } else if (form.id === 'workflow-handoff-form') {
+    await api('/api/workflows/handoffs', { method: 'POST', body: data });
+    await loadView('workflows');
+    showToast('Übergabe wurde veröffentlicht.');
+  } else if (form.id === 'workflow-template-form') {
+    const items = String(data.steps || '').split(/\r?\n/).map((step) => step.trim()).filter(Boolean);
+    await api('/api/workflows/checklist-templates', { method: 'POST', body: { title: data.title, items } });
+    await loadView('workflows');
+    showToast('Checklisten-Vorlage wurde gespeichert.');
+  } else if (form.id === 'workflow-shift-form') {
+    await api('/api/workflows/shifts', { method: 'POST', body: data });
+    await loadView('workflows');
+    showToast('Dienst wurde eingetragen.');
   }
 }
 
@@ -1853,6 +1919,25 @@ app.addEventListener('click', async (event) => {
       state.publicTab = 'start';
       render();
     }
+    return;
+  }
+  const acknowledgeButton = event.target.closest('[data-workflow-ack]');
+  const startChecklistButton = event.target.closest('[data-workflow-start-checklist]');
+  const readNotificationButton = event.target.closest('[data-workflow-read]');
+  if (acknowledgeButton || startChecklistButton || readNotificationButton) {
+    try {
+      if (acknowledgeButton) {
+        await api(`/api/workflows/handoffs/${encodeURIComponent(acknowledgeButton.dataset.workflowAck)}/acknowledge`, { method: 'POST' });
+        showToast('Übergabe wurde bestätigt.');
+      } else if (startChecklistButton) {
+        await api('/api/workflows/checklists', { method: 'POST', body: { templateId: startChecklistButton.dataset.workflowStartChecklist } });
+        showToast('Checkliste wurde gestartet.');
+      } else {
+        await api(`/api/workflows/notifications/${encodeURIComponent(readNotificationButton.dataset.workflowRead)}`, { method: 'PATCH', body: {} });
+        showToast('Benachrichtigung als gelesen markiert.');
+      }
+      await loadView('workflows');
+    } catch (error) { showToast(error.message, true); }
     return;
   }
   const sectionButton = event.target.closest('[data-nav-group]');
@@ -2190,6 +2275,38 @@ app.addEventListener('submit', async (event) => {
 });
 
 app.addEventListener('change', async (event) => {
+  const taskStatusControl = event.target.closest('[data-workflow-task-status]');
+  if (taskStatusControl) {
+    const task = state.workflows.tasks.find((item) => item.id === taskStatusControl.dataset.workflowTaskStatus);
+    if (!task) return;
+    const previousStatus = task.status;
+    try {
+      await api(`/api/workflows/tasks/${encodeURIComponent(task.id)}`, { method: 'PATCH', body: { status: taskStatusControl.value } });
+      await loadView('workflows');
+      showToast('Aufgabenstatus aktualisiert.');
+    } catch (error) {
+      taskStatusControl.value = previousStatus;
+      showToast(error.message, true);
+    }
+    return;
+  }
+  const checklistControl = event.target.closest('[data-workflow-checklist-item]');
+  if (checklistControl) {
+    const checklist = state.workflows.checklists.find((item) => item.id === checklistControl.dataset.workflowChecklist);
+    const item = checklist?.items.find((entry) => entry.id === checklistControl.dataset.workflowChecklistItem);
+    if (!checklist || !item) return;
+    try {
+      await api(`/api/workflows/checklists/${encodeURIComponent(checklist.id)}/items/${encodeURIComponent(item.id)}`, {
+        method: 'PATCH',
+        body: { done: checklistControl.checked },
+      });
+      await loadView('workflows');
+    } catch (error) {
+      checklistControl.checked = item.done;
+      showToast(error.message, true);
+    }
+    return;
+  }
   if (event.target.matches('[data-applicant-select]')) {
     const loading = loadApplicantPortal(event.target.value);
     document.querySelector('#applicant-portal').innerHTML = renderApplicantPortal();

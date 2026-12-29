@@ -92,7 +92,22 @@ function verifyPassword(password, salt, expected) {
 }
 
 function emptyStore() {
-  return { users: [], applicantUsers: [], applicantSessions: [], applications: [], patients: [], staff: [], prearrivals: [], sessions: [], consultDetails: {} };
+  return {
+    users: [], applicantUsers: [], applicantSessions: [], applications: [], patients: [], staff: [],
+    prearrivals: [], sessions: [], consultDetails: {}, workflowTasks: [], workflowHandoffs: [],
+    workflowChecklistTemplates: [], workflowChecklists: [], workflowShifts: [], workflowNotifications: [], workflowActivity: [],
+  };
+}
+
+function ensureWorkflowStore() {
+  let migrated = false;
+  for (const key of ['workflowTasks', 'workflowHandoffs', 'workflowChecklistTemplates', 'workflowChecklists', 'workflowShifts', 'workflowNotifications', 'workflowActivity']) {
+    if (!Array.isArray(store[key])) {
+      store[key] = [];
+      migrated = true;
+    }
+  }
+  return migrated;
 }
 
 async function ensureDatabase() {
@@ -165,6 +180,7 @@ async function loadStore() {
     }
   }
   let migrated = false;
+  if (ensureWorkflowStore()) migrated = true;
   if (!Array.isArray(store.prearrivals)) { store.prearrivals = []; migrated = true; }
   if (!Array.isArray(store.sessions)) { store.sessions = []; migrated = true; }
   if (!store.consultDetails || typeof store.consultDetails !== 'object' || Array.isArray(store.consultDetails)) {
@@ -208,6 +224,7 @@ async function runWithDatabaseState(callback, response = null) {
     }
     store = result.rows[0].data;
     await requestContext.run(context, async () => {
+      if (ensureWorkflowStore()) await persist();
       if (migratePersonnelAccounts()) await persist();
       await pruneExpiredSessions();
       await archiveExpiredDocuments();
@@ -613,6 +630,34 @@ function requiredText(value, label, maxLength = 500) {
   return value.trim().slice(0, maxLength);
 }
 
+function workflowActivity(type, title, user) {
+  store.workflowActivity.unshift({ id: id(), type, title, by: user.displayName, at: new Date().toISOString() });
+  store.workflowActivity = store.workflowActivity.slice(0, 500);
+}
+
+function workflowNotification(userId, title, sourceType, sourceId) {
+  if (!userId) return;
+  store.workflowNotifications.unshift({
+    id: id(), userId, title, sourceType, sourceId, createdAt: new Date().toISOString(), readAt: '',
+  });
+  store.workflowNotifications = store.workflowNotifications.slice(0, 2000);
+}
+
+function activeWorkflowStaff(staffId) {
+  return store.staff.find((person) => person.id === staffId && person.status === 'Aktiv') || null;
+}
+
+function validWorkflowDate(value, label, allowEmpty = false) {
+  if (allowEmpty && !value) return '';
+  const dateTime = typeof value === 'string'
+    ? /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.exec(value)
+    : null;
+  if (!dateTime || !Number.isFinite(Date.parse(value))) throw new Error(`${label} ist ungültig.`);
+  const calendarDate = new Date(`${dateTime[1]}-${dateTime[2]}-${dateTime[3]}T00:00:00Z`);
+  if (calendarDate.toISOString().slice(0, 10) !== `${dateTime[1]}-${dateTime[2]}-${dateTime[3]}`) throw new Error(`${label} ist ungültig.`);
+  return new Date(value).toISOString();
+}
+
 function recordVitals(patient, values, recordedBy, recordRepeat = false) {
   const previousVitals = patient.vitals || {};
   const nextVitals = Object.fromEntries(['bloodPressure', 'pulse', 'temperature', 'oxygen', 'bloodGlucose', 'etco2', 'respiratoryRate'].map((field) => {
@@ -1013,6 +1058,184 @@ async function handleApi(request, response, url) {
   }
 
   if (!user) return sendJson(response, 401, { error: 'Bitte melde dich zuerst an.' });
+
+  if (route.startsWith('/api/workflows')) {
+    if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
+
+    if (route === '/api/workflows' && method === 'GET') {
+      const tasks = store.workflowTasks.map((task) => ({
+        ...task,
+        assignedName: activeWorkflowStaff(task.assignedStaffId)?.name || '',
+      }));
+      const shifts = store.workflowShifts.map((shift) => ({
+        ...shift,
+        staffName: activeWorkflowStaff(shift.staffId)?.name || 'Nicht mehr aktiv',
+      }));
+      return sendJson(response, 200, {
+        tasks,
+        handoffs: store.workflowHandoffs,
+        checklistTemplates: store.workflowChecklistTemplates,
+        checklists: store.workflowChecklists,
+        shifts,
+        staff: store.staff.filter((person) => person.status === 'Aktiv')
+          .map(({ id: staffId, name, department, role }) => ({ id: staffId, name, department, role })),
+        notifications: store.workflowNotifications.filter((item) => item.userId === user.id).slice(0, 100),
+        activity: store.workflowActivity.slice(0, 100),
+      });
+    }
+
+    if (route === '/api/workflows/tasks' && method === 'POST') {
+      const body = await readBody(request);
+      const assignedStaffId = body.assignedStaffId ? requiredText(body.assignedStaffId, 'Zuständigkeit', 80) : '';
+      const assignee = assignedStaffId ? activeWorkflowStaff(assignedStaffId) : null;
+      if (assignedStaffId && !assignee) return sendJson(response, 400, { error: 'Die zuständige Person ist nicht aktiv oder nicht vorhanden.' });
+      const priority = body.priority || 'Mittel';
+      if (!['Niedrig', 'Mittel', 'Hoch'].includes(priority)) return sendJson(response, 400, { error: 'Ungültige Priorität.' });
+      const task = {
+        id: id(), title: requiredText(body.title, 'Titel', 120), description: String(body.description || '').trim().slice(0, 2000),
+        assignedStaffId, dueAt: validWorkflowDate(body.dueAt || '', 'Frist', true), priority, status: 'Offen',
+        createdBy: user.displayName, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      };
+      store.workflowTasks.unshift(task);
+      workflowActivity('Aufgabe erstellt', task.title, user);
+      if (assignee?.userId) workflowNotification(assignee.userId, `Neue Aufgabe: ${task.title}`, 'task', task.id);
+      await persist();
+      return sendJson(response, 201, { ...task, assignedName: assignee?.name || '' });
+    }
+
+    const taskMatch = route.match(/^\/api\/workflows\/tasks\/([^/]+)$/);
+    if (taskMatch && method === 'PATCH') {
+      const task = store.workflowTasks.find((item) => item.id === taskMatch[1]);
+      if (!task) return sendJson(response, 404, { error: 'Aufgabe nicht gefunden.' });
+      const body = await readBody(request);
+      if (body.status !== undefined) {
+        if (!['Offen', 'In Bearbeitung', 'Erledigt'].includes(body.status)) return sendJson(response, 400, { error: 'Ungültiger Aufgabenstatus.' });
+        task.status = body.status;
+      }
+      if (body.assignedStaffId !== undefined) {
+        const assignedStaffId = body.assignedStaffId ? requiredText(body.assignedStaffId, 'Zuständigkeit', 80) : '';
+        const assignee = assignedStaffId ? activeWorkflowStaff(assignedStaffId) : null;
+        if (assignedStaffId && !assignee) return sendJson(response, 400, { error: 'Die zuständige Person ist nicht aktiv oder nicht vorhanden.' });
+        task.assignedStaffId = assignedStaffId;
+        if (assignee?.userId) workflowNotification(assignee.userId, `Aufgabe zugewiesen: ${task.title}`, 'task', task.id);
+      }
+      if (body.dueAt !== undefined) task.dueAt = validWorkflowDate(body.dueAt || '', 'Frist', true);
+      task.updatedAt = new Date().toISOString();
+      workflowActivity('Aufgabe aktualisiert', task.title, user);
+      await persist();
+      return sendJson(response, 200, { ...task, assignedName: activeWorkflowStaff(task.assignedStaffId)?.name || '' });
+    }
+
+    if (route === '/api/workflows/handoffs' && method === 'POST') {
+      const body = await readBody(request);
+      const handoff = {
+        id: id(), shift: requiredText(body.shift, 'Schicht', 80), title: requiredText(body.title, 'Titel', 120),
+        note: requiredText(body.note, 'Übergabenotiz', 4000), createdBy: user.displayName, createdAt: new Date().toISOString(),
+        acknowledgements: [],
+      };
+      store.workflowHandoffs.unshift(handoff);
+      workflowActivity('Übergabe erstellt', `${handoff.shift}: ${handoff.title}`, user);
+      for (const recipient of store.users) {
+        if (recipient.id !== user.id) workflowNotification(recipient.id, `Neue Übergabe: ${handoff.title}`, 'handoff', handoff.id);
+      }
+      await persist();
+      return sendJson(response, 201, handoff);
+    }
+
+    const handoffMatch = route.match(/^\/api\/workflows\/handoffs\/([^/]+)\/acknowledge$/);
+    if (handoffMatch && method === 'POST') {
+      const handoff = store.workflowHandoffs.find((item) => item.id === handoffMatch[1]);
+      if (!handoff) return sendJson(response, 404, { error: 'Übergabe nicht gefunden.' });
+      handoff.acknowledgements ||= [];
+      if (!handoff.acknowledgements.some((entry) => entry.userId === user.id)) {
+        handoff.acknowledgements.push({ userId: user.id, name: user.displayName, at: new Date().toISOString() });
+        workflowActivity('Übergabe bestätigt', `${handoff.shift}: ${handoff.title}`, user);
+        await persist();
+      }
+      return sendJson(response, 200, handoff);
+    }
+
+    if (route === '/api/workflows/checklist-templates' && method === 'POST') {
+      const body = await readBody(request);
+      if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 20) {
+        return sendJson(response, 400, { error: 'Eine Checklisten-Vorlage benötigt 1 bis 20 Schritte.' });
+      }
+      const template = {
+        id: id(), title: requiredText(body.title, 'Vorlagentitel', 120),
+        items: body.items.map((item) => requiredText(item, 'Schritt', 160)),
+        createdBy: user.displayName, createdAt: new Date().toISOString(),
+      };
+      store.workflowChecklistTemplates.unshift(template);
+      workflowActivity('Checklisten-Vorlage erstellt', template.title, user);
+      await persist();
+      return sendJson(response, 201, template);
+    }
+
+    if (route === '/api/workflows/checklists' && method === 'POST') {
+      const body = await readBody(request);
+      const template = store.workflowChecklistTemplates.find((item) => item.id === body.templateId);
+      if (!template) return sendJson(response, 404, { error: 'Checklisten-Vorlage nicht gefunden.' });
+      const checklist = {
+        id: id(), templateId: template.id, title: template.title,
+        items: template.items.map((label) => ({ id: id(), label, done: false })),
+        createdBy: user.displayName, createdAt: new Date().toISOString(),
+      };
+      store.workflowChecklists.unshift(checklist);
+      workflowActivity('Checkliste gestartet', checklist.title, user);
+      await persist();
+      return sendJson(response, 201, checklist);
+    }
+
+    const checklistItemMatch = route.match(/^\/api\/workflows\/checklists\/([^/]+)\/items\/([^/]+)$/);
+    if (checklistItemMatch && method === 'PATCH') {
+      const checklist = store.workflowChecklists.find((item) => item.id === checklistItemMatch[1]);
+      if (!checklist) return sendJson(response, 404, { error: 'Checkliste nicht gefunden.' });
+      const item = checklist.items.find((entry) => entry.id === checklistItemMatch[2]);
+      if (!item) return sendJson(response, 404, { error: 'Checklisten-Schritt nicht gefunden.' });
+      const body = await readBody(request);
+      if (typeof body.done !== 'boolean') return sendJson(response, 400, { error: 'Der Schrittstatus ist ungültig.' });
+      item.done = body.done;
+      item.updatedBy = user.displayName;
+      item.updatedAt = new Date().toISOString();
+      workflowActivity(body.done ? 'Checklisten-Schritt erledigt' : 'Checklisten-Schritt wieder geöffnet', checklist.title, user);
+      await persist();
+      return sendJson(response, 200, checklist);
+    }
+
+    if (route === '/api/workflows/shifts' && method === 'POST') {
+      const body = await readBody(request);
+      const date = typeof body.date === 'string' ? body.date.trim() : '';
+      const parsedDate = new Date(`${date}T00:00:00Z`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
+        return sendJson(response, 400, { error: 'Das Dienstplandatum ist ungültig.' });
+      }
+      if (!['Frühdienst', 'Spätdienst', 'Nachtdienst', 'Sonderdienst'].includes(body.period)) {
+        return sendJson(response, 400, { error: 'Ungültiger Diensttyp.' });
+      }
+      const person = activeWorkflowStaff(requiredText(body.staffId, 'Mitarbeitende Person', 80));
+      if (!person) return sendJson(response, 400, { error: 'Die eingeteilte Person ist nicht aktiv oder nicht vorhanden.' });
+      const shift = {
+        id: id(), date, period: body.period, department: person.department, role: String(body.role || '').trim().slice(0, 100),
+        staffId: person.id, staffName: person.name, createdBy: user.displayName, createdAt: new Date().toISOString(),
+      };
+      store.workflowShifts.push(shift);
+      workflowActivity('Dienst eingetragen', `${shift.date} · ${shift.period} · ${person.name}`, user);
+      if (person.userId) workflowNotification(person.userId, `Neuer Diensteintrag: ${shift.date} · ${shift.period}`, 'shift', shift.id);
+      await persist();
+      return sendJson(response, 201, shift);
+    }
+
+    const notificationMatch = route.match(/^\/api\/workflows\/notifications\/([^/]+)$/);
+    if (notificationMatch && method === 'PATCH') {
+      const notification = store.workflowNotifications.find((item) => item.id === notificationMatch[1]);
+      if (!notification || notification.userId !== user.id) return sendJson(response, 404, { error: 'Benachrichtigung nicht gefunden.' });
+      notification.readAt ||= new Date().toISOString();
+      await persist();
+      return sendJson(response, 200, notification);
+    }
+
+    return sendJson(response, 404, { error: 'Workflow-Endpunkt nicht gefunden.' });
+  }
 
   if (route === '/api/prearrival-alerts' && method === 'GET') {
     if (!hasRole(user, ['admin', 'klinik', 'personal'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
