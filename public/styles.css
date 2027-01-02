@@ -258,6 +258,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .wiki-list-item.active { border-left-color: var(--leaf); background: var(--mint); }
 .wiki-list-item strong { font-size: 11px; }
 .wiki-list-item small { overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.wiki-list-item .wiki-list-use { overflow: visible; line-height: 1.4; white-space: normal; }
 .wiki-detail { min-width: 0; padding: 24px; border: 1px solid var(--line); background: white; }
 .wiki-detail h2 { margin: 8px 0 20px; font-size: 34px; }
 .wiki-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }

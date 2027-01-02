@@ -146,6 +146,7 @@ Für die Liora-Integration kann `report` als optionaler vollständiger Einsatzbe
 - **Patientenziel:** Bei Aufnahme und Verlegung zuerst Schockraum, Notaufnahme, Diagnostik, Intensivstation, Normalstation oder OP wählen; danach einen freien passenden Raum/Bettplatz auswählen. Der Notaufnahme-Bettenraum hat sieben separat belegbare Betten; ITS Monitoring ist kein Patientenziel.
 - **Aufnahme und Diagnosen:** Aufnahmen sind in Stammdaten, Aufnahmegrund, Aufnahmeziel, medizinische Angaben, Kontakte und Vitalwerte gegliedert. Gesicherte Diagnosen und Verdachtsdiagnosen werden mit Begründung in der Patientenakte protokolliert.
 - **Sichtungskategorien:** SK I wird rot, SK II gelb, SK III grün und SK IV blau angezeigt; die Kategorie und Farbe stehen zusätzlich als Text dabei.
+- **Medikamenten-Wiki:** Die Suche findet Medikamente anhand von Name, Wirkstoffklasse oder angegebenen Anwendungsbereichen. Bei einigen Indikationen erscheinen auch verwandte Begriffe; der jeweilige Anwendungsbereich steht direkt beim Treffer. Die Übersicht ersetzt keine Prüfung von Indikation und Kontraindikationen.
 - **Gebäudeplan:** Separate Übersicht aller 91 nummerierten Räume plus WCs, Treppenräume, Aufzüge und Flurverbindungen auf EG, OG 1 und OG 2; Aufnahme und Verlegung erfolgen nicht über die Karte.
 
 Lokal werden die Daten in `data/clinic.json`, auf Vercel in Neon gespeichert; Vitalmessungen und Dokumente werden direkt der Patientenakte zugeordnet. Passwörter liegen nur als scrypt-Hashes vor. Sitzungen sind HttpOnly-Cookies und laufen nach zwölf Stunden ab.

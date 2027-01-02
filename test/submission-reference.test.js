@@ -40,6 +40,48 @@ function createPortal() {
   return { context, listeners, allListeners, app, modalRoot, input, storage };
 }
 
+test('Medikamenten-Wiki findet Indikationen und verwandte Anwendungsbereiche ohne Warnhinweise als Treffer', () => {
+  const { context, listeners, app } = createPortal();
+  vm.runInContext("state.user = { role: 'klinik', displayName: 'Test' }; state.view = 'wiki'", context);
+  const search = (value) => {
+    listeners.input({ target: { value, matches: (selector) => selector === '[data-wiki-query]' } });
+    return app.innerHTML;
+  };
+
+  let markup = search('Hypotonie');
+  assert.match(markup, /data-wiki-medication="Akrinor"/);
+  assert.match(markup, /Anwendung: Hypotonie/);
+  assert.doesNotMatch(markup, /data-wiki-medication="Nitroglycerin"/);
+
+  markup = search('HYPERTONIE');
+  assert.match(markup, /data-wiki-medication="Metoprolol"/);
+  assert.match(markup, /data-wiki-medication="Urapidil"/);
+  assert.doesNotMatch(markup, /data-wiki-medication="Akrinor"/);
+
+  markup = search('Tachykardie');
+  assert.match(markup, /data-wiki-medication="Amiodaron"/);
+  assert.match(markup, /data-wiki-medication="Metoprolol"/);
+  assert.doesNotMatch(markup, /data-wiki-medication="Butylscopolamin"/);
+  assert.doesNotMatch(markup, /data-wiki-medication="Salbutamol"/);
+
+  markup = search('Bradykardie');
+  assert.match(markup, /data-wiki-medication="Atropin"/);
+  assert.match(markup, /data-wiki-medication="Isoprenalin"/);
+  assert.doesNotMatch(markup, /data-wiki-medication="Metoprolol"/);
+
+  assert.match(search('keine passende Indikation'), /Kein Medikament gefunden/);
+  assert.match(search('constructor'), /Kein Medikament gefunden/);
+  assert.match(search('fieber'), /data-wiki-medication="Ibuprofen"/);
+  assert.match(search('Betablocker'), /data-wiki-medication="Metoprolol"/);
+  assert.match(search('Akrinor'), /data-wiki-medication="Akrinor"/);
+  assert.match(search(''), /data-wiki-medication="Adrenalin"/);
+
+  vm.runInContext("state.wikiActive = 'Akrinor'; state.wikiQuery = 'Bradykardie'", context);
+  markup = vm.runInContext('wikiView()', context);
+  assert.doesNotMatch(markup, /<h2 class="serif">Akrinor<\/h2>/);
+  assert.match(markup, /<h2 class="serif">Atropin<\/h2>/);
+});
+
 test('Wiederaufnahme sucht nach Namen, unterscheidet Fälle und übernimmt nur Stammdaten', async () => {
   const { context, listeners, allListeners } = createPortal();
   vm.runInContext(`

@@ -1113,20 +1113,26 @@ function workflowsView() {
 
 function wikiView() {
   const query = state.wikiQuery.trim().toLowerCase();
+  const relatedIndications = new Map([
+    ['hypertonie', ['hypertensiv']],
+    ['tachykardie', ['tachyarrhythm']],
+    ['bradykardie', ['bradyarrhythm']],
+  ]);
   const names = Object.keys(medicationWiki).filter((name) => {
     if (!query) return true;
     const medication = medicationWiki[name];
-    return `${name} ${medication.class} ${medication.use}`.toLowerCase().includes(query);
+    return `${name} ${medication.class} ${medication.use}`.toLowerCase().includes(query)
+      || (relatedIndications.get(query) || []).some((term) => medication.use.toLowerCase().includes(term));
   });
-  const activeName = state.wikiActive && medicationWiki[state.wikiActive] ? state.wikiActive : names[0];
+  const activeName = names.includes(state.wikiActive) ? state.wikiActive : names[0];
   const active = activeName ? medicationWiki[activeName] : null;
   const list = names.length
-    ? names.map((name) => `<button type="button" class="wiki-list-item ${name === activeName ? 'active' : ''}" data-wiki-medication="${escapeHtml(name)}"><strong>${escapeHtml(name)}</strong><small>${escapeHtml(medicationWiki[name].class)}</small></button>`).join('')
+    ? names.map((name) => `<button type="button" class="wiki-list-item ${name === activeName ? 'active' : ''}" data-wiki-medication="${escapeHtml(name)}"><strong>${escapeHtml(name)}</strong><small>${escapeHtml(medicationWiki[name].class)}</small>${query ? `<small class="wiki-list-use">Anwendung: ${escapeHtml(medicationWiki[name].use)}</small>` : ''}</button>`).join('')
     : '<div class="empty-state"><strong>Kein Medikament gefunden</strong>Ändere den Suchbegriff.</div>';
   const detail = active
     ? `<article class="wiki-detail"><div class="eyebrow">Medikamentenprofil</div><h2 class="serif">${escapeHtml(activeName)}</h2><div class="wiki-detail-grid"><section><h3>Wirkstoffklasse</h3><p>${escapeHtml(active.class)}</p></section><section><h3>Anwendungsbereiche</h3><p>${escapeHtml(active.use)}</p></section><section><h3>Wirkmechanismus</h3><p>${escapeHtml(active.effect)}</p></section><section class="wiki-warning"><h3>Wichtige Hinweise</h3><p>${escapeHtml(active.note)}</p></section></div><div class="notice-strip">Übersicht für das klinische Rollenspiel. Dosierungen, Kontraindikationen und Behandlungspflege sind nach aktuellem Standard, Fachvorgaben und ärztlicher Indikation zu prüfen.</div></article>`
     : '';
-  return `${pageHeading('Nachschlagewerk', 'Medikamenten-Wiki', 'Wirkstoff, Anwendungsbereiche und zentrale Hinweise.')}<div class="wiki-layout"><aside class="wiki-sidebar"><input class="search-input wiki-search" type="search" data-wiki-query placeholder="Medikament oder Klasse suchen" value="${escapeHtml(state.wikiQuery)}"><div class="wiki-list">${list}</div></aside>${detail}</div>`;
+  return `${pageHeading('Nachschlagewerk', 'Medikamenten-Wiki', 'Suche nach Medikament, Wirkstoffklasse oder Indikation. Verwandte Anwendungsbereiche können ebenfalls erscheinen.')}<div class="wiki-layout"><aside class="wiki-sidebar"><input class="search-input wiki-search" type="search" data-wiki-query aria-label="Medikament, Klasse oder Indikation suchen" placeholder="Medikament oder Indikation suchen" value="${escapeHtml(state.wikiQuery)}"><div class="wiki-list">${list}</div></aside>${detail}</div>`;
 }
 
 function render() {
