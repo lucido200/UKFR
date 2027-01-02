@@ -33,6 +33,7 @@ const state = {
   query: '',
   submissionQueries: { applications: '', requests: '' },
   statusFilter: 'Alle',
+  patientListTab: 'active',
   consultStatusFilter: 'Angefragt',
   patientDetailTab: 'uebersicht',
   wikiQuery: '',
@@ -758,21 +759,37 @@ function dashboardView() {
 }
 
 function patientTable(patients) {
-  if (!patients.length) return '<div class="empty-state"><strong>Keine Patienten gefunden</strong>Ändere die Suche oder nimm einen neuen Patienten auf.</div>';
+  if (!patients.length) return '<div class="empty-state"><strong>Keine Patienten gefunden</strong>Ändere die Suche oder wähle einen anderen Reiter.</div>';
   return `<div class="table-wrap"><table><thead><tr><th>Patient / Fall</th><th>Klasse</th><th>Zielbereich / Raum</th><th>Nächster Schritt</th><th>Status</th><th></th></tr></thead><tbody>${patients.map((patient) => {
     const patientName = patientDisplayName(patient);
     return `<tr><td><strong>${escapeHtml(patientName)}</strong><span class="subline">${escapeHtml(patient.caseId || 'Fall-ID fehlt')}</span></td><td>${patient.triageCategory ? `<span class="badge triage-badge" data-triage-category="${escapeHtml(patient.triageCategory)}">${escapeHtml(triageLabel(patient.triageCategory))}</span>` : '<span class="hint">Nicht gesetzt</span>'}</td><td>${escapeHtml(patient.station || 'Noch nicht zugewiesen')}<span class="subline">${patient.floor ? `${escapeHtml(patient.floor)} · ` : ''}${escapeHtml(patient.bed)}</span></td><td>${escapeHtml(patient.coordination?.nextStep || 'Noch nicht festgelegt')}${patient.coordination?.dueAt ? `<span class="subline">Frist: ${formatDate(patient.coordination.dueAt, true)}</span>` : ''}</td><td><span class="badge ${patient.status === 'Entlassen' ? 'warn' : ''}">${escapeHtml(patient.status)}</span></td><td><button class="table-action" type="button" data-open-patient="${patient.id}">Akte öffnen →</button></td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 
-function patientsView() {
-  const filtered = state.patients.filter((patient) => {
-    const matchesQuery = `${patient.caseId || ''} ${patient.firstName || ''} ${patient.lastName || ''} ${patient.codename || ''} ${patient.station} ${patient.bed} ${patient.coordination?.nextStep || ''}`.toLowerCase().includes(state.query.toLowerCase());
-    return matchesQuery && (state.statusFilter === 'Alle' || patient.status === state.statusFilter);
+function filteredPatients() {
+  const query = state.query.toLowerCase();
+  return state.patients.filter((patient) => {
+    const discharged = patient.status === 'Entlassen';
+    const matchesTab = state.patientListTab === 'discharged' ? discharged : !discharged;
+    const matchesQuery = `${patient.caseId || ''} ${patient.firstName || ''} ${patient.lastName || ''} ${patient.codename || ''} ${patient.station || ''} ${patient.bed || ''} ${patient.coordination?.nextStep || ''}`.toLowerCase().includes(query);
+    return matchesTab && matchesQuery && (discharged || state.statusFilter === 'Alle' || patient.status === state.statusFilter);
   });
+}
+
+function patientsView() {
+  const discharged = state.patientListTab === 'discharged';
+  const activeCount = state.patients.filter((patient) => patient.status !== 'Entlassen').length;
+  const dischargedCount = state.patients.length - activeCount;
+  const statusFilter = discharged ? '' : `<select class="filter-select" data-status-filter aria-label="Status filtern"><option ${state.statusFilter === 'Alle' ? 'selected' : ''}>Alle</option><option ${state.statusFilter === 'Voranmeldung' ? 'selected' : ''}>Voranmeldung</option><option ${state.statusFilter === 'Stationär' ? 'selected' : ''}>Stationär</option></select>`;
   return `${pageHeading('Versorgung', 'Patienten', 'Aufnahmen, Belegungen und Patientenakten.', button('Patient aufnehmen', 'admit-patient', '+'))}
-    <div class="search-row"><input class="search-input" type="search" data-search placeholder="Nach Name, Station oder Bett suchen" value="${escapeHtml(state.query)}"><select class="filter-select" data-status-filter><option ${state.statusFilter === 'Alle' ? 'selected' : ''}>Alle</option><option ${state.statusFilter === 'Voranmeldung' ? 'selected' : ''}>Voranmeldung</option><option ${state.statusFilter === 'Stationär' ? 'selected' : ''}>Stationär</option><option ${state.statusFilter === 'Entlassen' ? 'selected' : ''}>Entlassen</option></select></div>
-    ${patientTable(filtered)}`;
+    <div class="floor-tabs patient-list-tabs" role="tablist" aria-label="Patientenübersicht">
+      <button id="patient-list-tab-active" class="floor-tab ${discharged ? '' : 'active'}" type="button" role="tab" aria-selected="${!discharged}" aria-controls="patient-list-panel" tabindex="${discharged ? '-1' : '0'}" data-patient-list-tab="active">Aktuelle Patienten (${activeCount})</button>
+      <button id="patient-list-tab-discharged" class="floor-tab ${discharged ? 'active' : ''}" type="button" role="tab" aria-selected="${discharged}" aria-controls="patient-list-panel" tabindex="${discharged ? '0' : '-1'}" data-patient-list-tab="discharged">Entlassene Patienten (${dischargedCount})</button>
+    </div>
+    <div id="patient-list-panel" role="tabpanel" aria-labelledby="patient-list-tab-${state.patientListTab}">
+      <div class="search-row"><input class="search-input" type="search" data-search aria-label="Patienten suchen" placeholder="Nach Name, Fall-ID, Station oder Bett suchen" value="${escapeHtml(state.query)}">${statusFilter}</div>
+      <div id="patient-list-results">${patientTable(filteredPatients())}</div>
+    </div>`;
 }
 
 function rescueView() {
@@ -1764,6 +1781,8 @@ async function submitForm(form) {
     if (data.initialDiagnosis?.trim() && !data.initialDiagnosisJustification?.trim()) throw new Error('Bitte die Verdachtsdiagnose begründen.');
     const patient = await api('/api/patients', { method: 'POST', body: { ...data, admissionKey: form.dataset.submissionKey || '' } });
     document.querySelector('#modal-root').innerHTML = '';
+    state.patientListTab = 'active';
+    state.statusFilter = 'Alle';
     await loadView('patients');
     patientDetail(patient);
     showToast('Patient wurde aufgenommen.');
@@ -2020,6 +2039,16 @@ function saveAttachment(attachment) {
 }
 
 app.addEventListener('click', async (event) => {
+  const patientListTab = event.target.closest('[data-patient-list-tab]');
+  if (patientListTab) {
+    const tab = patientListTab.dataset.patientListTab;
+    if (tab === 'active' || tab === 'discharged') {
+      state.patientListTab = tab;
+      render();
+      document.querySelector(`[data-patient-list-tab="${tab}"]`)?.focus();
+    }
+    return;
+  }
   const previousPatientButton = event.target.closest('[data-select-previous-patient]');
   if (previousPatientButton) {
     const form = previousPatientButton.closest('#admission-form');
@@ -2668,19 +2697,24 @@ app.addEventListener('input', (event) => {
   if (event.target.matches('[data-search]')) {
     const position = event.target.selectionStart;
     state.query = event.target.value;
-    const filtered = state.patients.filter((patient) => `${patient.firstName || ''} ${patient.lastName || ''} ${patient.codename || ''} ${patient.station} ${patient.bed}`.toLowerCase().includes(state.query.toLowerCase()) && (state.statusFilter === 'Alle' || patient.status === state.statusFilter));
-    const table = document.querySelector('.table-wrap');
-    if (table) {
-      const wrapper = document.createElement('div');
-      wrapper.innerHTML = patientTable(filtered);
-      table.replaceWith(wrapper.firstElementChild || wrapper.firstChild);
-    }
+    const results = document.querySelector('#patient-list-results');
+    if (results) results.innerHTML = patientTable(filteredPatients());
     event.target.focus();
     event.target.setSelectionRange(position, position);
   }
 });
 
 app.addEventListener('keydown', (event) => {
+  if (event.target.matches('[role="tab"][data-patient-list-tab]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+    event.preventDefault();
+    const tabs = Array.from(event.target.closest('[role="tablist"]').querySelectorAll('[data-patient-list-tab]'));
+    const currentIndex = tabs.indexOf(event.target);
+    const nextIndex = event.key === 'Home' ? 0
+      : event.key === 'End' ? tabs.length - 1
+        : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[nextIndex]?.click();
+    return;
+  }
   if (event.target.matches('[role="tab"][data-public-tab]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
     event.preventDefault();
     const tabs = Array.from(document.querySelectorAll('[role="tab"][data-public-tab]'));

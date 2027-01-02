@@ -84,6 +84,70 @@ test('Wiederaufnahme sucht nach Namen, unterscheidet Fälle und übernimmt nur S
   assert.match(vm.runInContext('priorPatientCasesMarkup(state.patients[0])', context), /data-open-patient="old"/);
 });
 
+test('Patientenübersicht trennt Entlassene und erhält die Suche nach früheren Akten', async () => {
+  const { context, listeners, allListeners, app } = createPortal();
+  vm.runInContext(`
+    state.user = { id: 'arzt', role: 'klinik', displayName: 'Test' };
+    state.view = 'patients';
+    state.patients = [
+      { id: 'active', firstName: 'Aktuell', lastName: 'Muster', caseId: 'UKF-A', status: 'Stationär', coordination: { nextStep: 'Röntgen' } },
+      { id: 'prearrival', firstName: 'Vor', lastName: 'Muster', caseId: 'UKF-V', status: 'Voranmeldung' },
+      { id: 'old', firstName: 'Früher', lastName: 'Muster', caseId: 'UKF-E', status: 'Entlassen', dob: '1990-01-02' }
+    ];
+  `, context);
+  let markup = vm.runInContext('patientsView()', context);
+  assert.match(markup, /data-open-patient="active"/);
+  assert.match(markup, /data-open-patient="prearrival"/);
+  assert.doesNotMatch(markup, /data-open-patient="old"/);
+  assert.match(markup, /Entlassene Patienten \(1\)/);
+  assert.match(vm.runInContext("admissionSearchResults('Früher')", context), /data-select-previous-patient="old"/);
+
+  const results = { innerHTML: '' };
+  const tabFocus = { focus() { this.focused = true; } };
+  const originalQuery = context.document.querySelector;
+  context.document.querySelector = (selector) => selector === '#patient-list-results' ? results
+    : selector === '[data-patient-list-tab="discharged"]' ? tabFocus : originalQuery(selector);
+  const button = { dataset: { patientListTab: 'discharged' } };
+  await allListeners.click[0]({ target: { closest: (selector) => selector === '[data-patient-list-tab]' ? button : null } });
+  assert.match(app.innerHTML, /data-open-patient="old"/);
+  assert.doesNotMatch(app.innerHTML, /data-open-patient="active"/);
+  assert.doesNotMatch(app.innerHTML, /data-status-filter/);
+  assert.equal(tabFocus.focused, true);
+
+  const input = {
+    value: 'kein Treffer', selectionStart: 12,
+    matches: (selector) => selector === '[data-search]',
+    focus() {}, setSelectionRange() {},
+  };
+  listeners.input({ target: input });
+  assert.match(results.innerHTML, /Keine Patienten gefunden/);
+  input.value = 'UKF-E';
+  listeners.input({ target: input });
+  assert.match(results.innerHTML, /data-open-patient="old"/);
+  input.value = '';
+  listeners.input({ target: input });
+  assert.match(results.innerHTML, /data-open-patient="old"/);
+
+  vm.runInContext("state.patientListTab = 'active'; state.statusFilter = 'Stationär'; state.query = 'Röntgen';", context);
+  markup = vm.runInContext('patientsView()', context);
+  assert.match(markup, /data-open-patient="active"/);
+  assert.doesNotMatch(markup, /data-open-patient="prearrival"/);
+  vm.runInContext("state.patientListTab = 'discharged'; state.query = '';", context);
+  assert.match(vm.runInContext('patientsView()', context), /data-open-patient="old"/);
+  assert.match(vm.runInContext("admissionSearchResults('Früher')", context), /data-select-previous-patient="old"/);
+  vm.runInContext(`
+    state.statusFilter = 'Voranmeldung';
+    formData = () => ({ roomId: '7', bedId: '7-1', destinationCategory: 'Schockraum', firstName: 'Neu', admissionReason: 'Test' });
+    api = async () => ({ id: 'new', status: 'Stationär' });
+    loadView = async () => {};
+    patientDetail = () => {};
+    showToast = () => {};
+  `, context);
+  await vm.runInContext("submitForm({ id: 'admission-form', dataset: {} })", context);
+  assert.equal(vm.runInContext('state.patientListTab', context), 'active');
+  assert.equal(vm.runInContext('state.statusFilter', context), 'Alle');
+});
+
 test('Sichtungskategorien werden in Liste, Akte und Auswahl einheitlich gekennzeichnet', async () => {
   const { context, listeners, modalRoot } = createPortal();
   vm.runInContext("state.user = { id: 'arzt', role: 'klinik' }; state.patientDetailTab = 'uebersicht';", context);
