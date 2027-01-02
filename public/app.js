@@ -476,7 +476,7 @@ function startPrearrivalAlerts() {
   stopPrearrivalAlerts();
   const generation = prearrivalAlerts.generation;
   void checkPrearrivalAlerts(generation);
-  prearrivalAlerts.timer = setInterval(() => checkPrearrivalAlerts(generation), 10000);
+  prearrivalAlerts.timer = setInterval(() => checkPrearrivalAlerts(generation), 30000);
 }
 
 async function api(path, options = {}) {
@@ -484,6 +484,7 @@ async function api(path, options = {}) {
     ...options,
     headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers },
     body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: options.signal || AbortSignal.timeout(15000),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Die Anfrage ist fehlgeschlagen.');
@@ -1309,7 +1310,7 @@ function patientDetail(patient) {
   const editForm = `<form id="patient-edit-form" class="inline-form">${formSection('Stammdaten', `${field('Vorname', 'firstName', { value: patient.firstName })}${field('Nachname', 'lastName', { value: patient.lastName })}<div class="field full"><label class="check-label"><input type="checkbox" name="codenameUse" value="true" ${editCodename}> Deckname verwenden</label></div><input type="hidden" name="codename" value="${escapeHtml(patient.codename || '')}">${field('Ungefähres Alter in Jahren', 'estimatedAge', { value: patient.estimatedAge || '', type: 'number', min: '0', step: '1', full: true })}<div class="field full"><label class="check-label"><input type="checkbox" name="dobUnknown" value="true" ${editDobUnknown}> Geburtsdatum unbekannt</label></div>${field('Geburtsdatum', 'dob', { value: patient.dob, type: 'date' })}${field('Geschlecht', 'gender', { value: patient.gender, choices: ['Weiblich', 'Männlich', 'Divers', 'Keine Angabe'] })}${field('Patientenklasse', 'triageCategory', { value: patient.triageCategory || '', choices: ['SKI', 'SKII', 'SKIII', 'SKIV'] })}`)}${formSection('Medizinische Angaben', `${field('Versicherung', 'insurance', { value: patient.insurance })}${field('Blutgruppe', 'bloodType', { value: patient.bloodType, choices: ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', '0+', '0-', 'Unbekannt'] })}${field('Allergien / Unverträglichkeiten', 'allergies', { value: patient.allergies, full: true, placeholder: 'Keine bekannt oder Details eintragen' })}`)}${formSection('Notfallkontakte und Angehörige', `${field('Kontaktperson', 'emergencyName', { value: patient.emergencyName })}${field('Beziehung', 'emergencyRelation', { value: patient.emergencyRelation })}${field('Telefon', 'emergencyPhone', { value: patient.emergencyPhone, type: 'tel' })}`)}<button class="button small" type="submit">Akte speichern</button></form>`;
   const location = [patient.station, patient.floor, patient.bed].filter(Boolean).join(' · ');
   const admissionContext = patient.admissionReason ? `<div class="admission-reason">${escapeHtml(patient.admissionReason)}</div>` : '<div class="hint">Kein Aufnahmegrund dokumentiert.</div>';
-  const content = `<div class="record-grid"><div class="info-cell"><small>Aufenthalt</small><strong>${escapeHtml(location)}</strong></div><div class="info-cell"><small>Status</small><strong>${escapeHtml(patient.status)}${patient.dischargedAt ? ` · ${formatDate(patient.dischargedAt)}` : ''}</strong></div></div>${triageBanner}${allergy}<h3 class="section-title">Aufnahmegrund</h3>${admissionContext}<h3 class="section-title">Diagnosen und Verdachtsdiagnosen</h3><div class="history-list">${diagnoses}</div><button class="button small secondary" type="button" data-action="add-diagnosis">Diagnose dokumentieren</button><h3 class="section-title">Vitalwerte</h3>${medicalItems}<button class="button small secondary" type="button" data-action="add-vitals">Neue Vitalmessung erfassen</button><h3 class="section-title">Vitalverlauf</h3>${vitalTrend}<h3 class="section-title">Notfallkontakte und Angehörige</h3><div class="record-grid"><div class="info-cell"><small>Kontaktperson</small><strong>${escapeHtml(patient.emergencyName || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Beziehung und Telefon</small><strong>${escapeHtml([patient.emergencyRelation, patient.emergencyPhone].filter(Boolean).join(' · ') || 'Nicht angegeben')}</strong></div></div><div class="modal-actions">${patient.status === 'Stationär' ? `<button class="button small" type="button" data-patient-action="transfer">Verlegen</button><button class="button small secondary" type="button" data-patient-action="consult">Konsil anfragen</button><button class="button small secondary" type="button" data-patient-action="surgery">OP planen</button><button class="button small danger" type="button" data-patient-action="discharge">Entlassen</button>` : ''}<button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div><h3 class="section-title">Akte bearbeiten</h3>${editForm}<h3 class="section-title">Konsile</h3><div class="history-list">${consults}</div><h3 class="section-title">Operationen</h3><div class="history-list">${surgeries}</div><h3 class="section-title">Dokumente</h3>${documents}<h3 class="section-title">Akte · Verlauf</h3><div class="history-list">${events.map((event) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(event.type)}</strong><span>${escapeHtml(event.text)}</span><small>${formatDate(event.at, true)}</small></div></div>`).join('')}</div>`;
+  const content = `<div class="record-grid"><div class="info-cell"><small>Aufenthalt</small><strong>${escapeHtml(location)}</strong></div><div class="info-cell"><small>Status</small><strong>${escapeHtml(patient.status)}${patient.dischargedAt ? ` · ${formatDate(patient.dischargedAt)}` : ''}</strong></div></div>${triageBanner}${allergy}<h3 class="section-title">Aufnahmegrund</h3>${admissionContext}<h3 class="section-title">Diagnosen und Verdachtsdiagnosen</h3><div class="history-list">${diagnoses}</div><button class="button small secondary" type="button" data-action="add-diagnosis">Diagnose dokumentieren</button><h3 class="section-title">Vitalwerte</h3>${medicalItems}<button class="button small secondary" type="button" data-action="add-vitals">Neue Vitalmessung erfassen</button><h3 class="section-title">Vitalverlauf</h3>${vitalTrend}<h3 class="section-title">Notfallkontakte und Angehörige</h3><div class="record-grid"><div class="info-cell"><small>Kontaktperson</small><strong>${escapeHtml(patient.emergencyName || 'Nicht angegeben')}</strong></div><div class="info-cell"><small>Beziehung und Telefon</small><strong>${escapeHtml([patient.emergencyRelation, patient.emergencyPhone].filter(Boolean).join(' · ') || 'Nicht angegeben')}</strong></div></div><div class="modal-actions">${patient.status === 'Stationär' ? `<button class="button small" type="button" data-patient-action="transfer">Verlegen</button><button class="button small secondary" type="button" data-patient-action="consult">Konsil anfragen</button><button class="button small secondary" type="button" data-patient-action="surgery">OP planen</button><button class="button small secondary" type="button" data-action="create-discharge-letter">Entlassungsbrief vorbereiten</button><button class="button small danger" type="button" data-patient-action="discharge">Entlassen</button>` : ''}<button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div><h3 class="section-title">Akte bearbeiten</h3>${editForm}<h3 class="section-title">Konsile</h3><div class="history-list">${consults}</div><h3 class="section-title">Operationen</h3><div class="history-list">${surgeries}</div><h3 class="section-title">Dokumente</h3>${documents}<h3 class="section-title">Akte · Verlauf</h3><div class="history-list">${events.map((event) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(event.type)}</strong><span>${escapeHtml(event.text)}</span><small>${formatDate(event.at, true)}</small></div></div>`).join('')}</div>`;
   const rescueSection = `<h3 class="section-title">xABCDE</h3>${rescueProtocolMarkup(patient)}`;
   const patientFlow = patientFlowMarkup(patient);
   const prearrivalNotice = patient.prearrivalId
@@ -1411,7 +1412,7 @@ function vitalsHistoryMarkup(patient) {
 
 function patientDocumentsMarkup(patient) {
   const documents = patient.documents || [];
-  const actions = `<div class="modal-actions" style="margin-bottom:12px"><button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div><form id="patient-document-upload-form" class="patient-document-upload"><label class="attachment-input" for="patient-document-attachment">Dokument hochladen (PDF, PNG, JPEG; max. 512 KB pro Datei, 20 Dateien und 5 MB pro Patientenakte)<input id="patient-document-attachment" name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" required></label><button class="button small" type="submit">Dokument hochladen</button><small>Bitte keine echten medizinischen oder besonders sensiblen Daten hochladen.</small></form>`;
+  const actions = `<div class="modal-actions" style="margin-bottom:12px"><button class="button small secondary" type="button" data-action="create-discharge-letter">Entlassungsbrief vorbereiten</button><button class="button small secondary" type="button" data-action="create-letter">Arztbrief erstellen</button></div><form id="patient-document-upload-form" class="patient-document-upload"><label class="attachment-input" for="patient-document-attachment">Dokument hochladen (PDF, PNG, JPEG; max. 512 KB pro Datei, 20 Dateien und 5 MB pro Patientenakte)<input id="patient-document-attachment" name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" required></label><button class="button small" type="submit">Dokument hochladen</button><small>Bitte keine echten medizinischen oder besonders sensiblen Daten hochladen.</small></form>`;
   if (!documents.length) return `${actions}<div class="hint">Noch keine Dokumente in dieser Patientenakte.</div>`;
   return `${actions}<div class="patient-document-list">${documents.map((document) => {
     const canEdit = document.status === 'Entwurf' && !document.archivedAt && [document.createdByUserId, document.treatingDoctorUserId].includes(state.user.id);
@@ -1425,7 +1426,7 @@ function patientDocumentsMarkup(patient) {
   }).join('')}</div>`;
 }
 
-async function openDocumentForm(patient, document = null) {
+async function openDocumentForm(patient, document = null, documentType = 'Arztbrief') {
   state.doctors = await api('/api/doctors');
   if (!state.doctors.length) {
     modal('Arztbrief erstellen', '<div class="notice-strip">Lege zuerst unter „Benutzer“ ein Konto mit Klinikteam-Zugriff an und ordne diesem Patienten einen behandelnden Arzt zu.</div>', true, 'Patientendokument');
@@ -1435,8 +1436,9 @@ async function openDocumentForm(patient, document = null) {
     || state.doctors.find((doctor) => doctor.id === state.user.id)
     || state.doctors[0];
   const formId = document ? 'document-edit-form' : 'document-form';
-  const fields = `${field('Betreff', 'title', { value: document?.title || `Arztbrief · ${patient.lastName}, ${patient.firstName}`, required: true })}${field('Empfänger', 'recipient', { value: document?.recipient || 'Justiz / Staatsanwaltschaft', required: true })}${field('Behandelnder Arzt', 'treatingDoctorUserId', { value: assignedDoctor.id, required: true, choices: state.doctors.map((doctor) => ({ value: doctor.id, label: doctor.displayName })) })}${field('Diagnose(n)', 'diagnosis', { value: document?.diagnosis, type: 'textarea', full: true })}${field('Befunde', 'findings', { value: document?.findings, type: 'textarea', full: true })}${field('Behandlungen und Maßnahmen', 'treatment', { value: document?.treatment, type: 'textarea', full: true })}${field('Verlauf', 'course', { value: document?.course, type: 'textarea', full: true })}${field('Empfehlungen', 'recommendations', { value: document?.recommendations, type: 'textarea', full: true })}`;
-  modal(document ? 'Arztbrief-Entwurf bearbeiten' : 'Arztbrief erstellen', `<form id="${formId}" class="inline-form" ${document ? `data-document-id="${document.id}"` : ''}>${fields}<div class="notice-strip">Der Brief wird als Entwurf gespeichert. Erst der zugewiesene Arzt kann ihn freigeben. Danach kann er über den Browser als PDF gespeichert oder gedruckt werden.</div><div class="modal-actions"><button class="button" type="submit">${document ? 'Entwurf speichern' : 'Entwurf anlegen'}</button></div></form>`, false, 'Patientendokument');
+  const defaultRecipient = documentType === 'Entlassungsbrief' ? 'Weiterbehandelnde Stelle' : 'Justiz / Staatsanwaltschaft';
+  const fields = `${field('Betreff', 'title', { value: document?.title || `${documentType} · ${patient.lastName}, ${patient.firstName}`, required: true })}${field('Empfänger', 'recipient', { value: document?.recipient || defaultRecipient, required: true })}${field('Behandelnder Arzt', 'treatingDoctorUserId', { value: assignedDoctor.id, required: true, choices: state.doctors.map((doctor) => ({ value: doctor.id, label: doctor.displayName })) })}${field('Diagnose(n)', 'diagnosis', { value: document?.diagnosis, type: 'textarea', full: true })}${field('Befunde', 'findings', { value: document?.findings, type: 'textarea', full: true })}${field('Behandlungen und Maßnahmen', 'treatment', { value: document?.treatment, type: 'textarea', full: true })}${field('Verlauf', 'course', { value: document?.course, type: 'textarea', full: true })}${field('Empfehlungen', 'recommendations', { value: document?.recommendations, type: 'textarea', full: true })}`;
+  modal(document ? `${documentType}-Entwurf bearbeiten` : `${documentType} erstellen`, `<form id="${formId}" class="inline-form" data-document-type="${escapeHtml(documentType)}" ${document ? `data-document-id="${document.id}"` : ''}>${fields}<div class="notice-strip">Der Bericht wird als Entwurf gespeichert. Erst der zugewiesene Arzt kann ihn freigeben. Danach kann er über den Browser als PDF gespeichert oder gedruckt werden.</div><div class="modal-actions"><button class="button" type="submit">${document ? 'Entwurf speichern' : 'Entwurf anlegen'}</button></div></form>`, false, 'Patientendokument');
 }
 
 function openOpReportForm(patient, surgery = null, completeSurgery = false) {
@@ -1498,7 +1500,6 @@ function printPatientDocument(patient, document) {
 }
 
 async function patientActionForm(type) {
-  if (type === 'discharge') state.doctors = await api('/api/doctors');
   if (type === 'transfer') {
     await ensureFloorPlan();
     if (!state.patients.length) state.patients = await api('/api/patients');
@@ -1514,14 +1515,10 @@ async function patientActionForm(type) {
   }
   if (type === 'surgery') fields = `${field('Geplanter Eingriff', 'procedure', { required: true, full: true })}${field('Termin', 'scheduledAt', { required: true, type: 'datetime-local' })}`;
   if (type === 'discharge') {
-    const doctors = state.doctors || [];
-    const assignedDoctor = doctors.find((doctor) => doctor.id === state.user.id) || doctors[0];
-    fields = doctors.length
-      ? `${field('Behandelnder Arzt', 'treatingDoctorUserId', { required: true, value: assignedDoctor?.id, choices: doctors.map((doctor) => ({ value: doctor.id, label: doctor.displayName })) })}${field('Empfänger', 'recipient', { value: 'Weiterbehandelnde Stelle', required: true })}${field('Diagnose(n)', 'diagnosis', { type: 'textarea', full: true })}${field('Befunde', 'findings', { type: 'textarea', full: true })}${field('Behandlung und Verlauf', 'course', { type: 'textarea', full: true })}${field('Therapie / Maßnahmen', 'treatment', { type: 'textarea', full: true })}${field('Empfehlungen und Nachsorge', 'recommendations', { type: 'textarea', full: true })}${field('Zusätzlicher Entlassungsvermerk', 'note', { type: 'textarea', full: true })}<div class="notice-strip">Es wird ein Entlassungsbrief als Entwurf erstellt. Erst der zugewiesene Arzt kann ihn freigeben; danach lässt er sich als PDF drucken.</div>`
-      : '<div class="notice-strip">Es gibt noch kein Konto mit Klinikteam-Zugriff. Lege zuerst unter „Benutzer“ einen behandelnden Arzt an.</div>';
+    fields = `${field('Entlassungsart', 'dischargeType', { required: true, choices: ['Nach Hause', 'Verlegung', 'Gegen ärztlichen Rat', 'Verstorben', 'Sonstige'] })}${field('Kurzer Entlassungsvermerk', 'note', { type: 'textarea', full: true, placeholder: 'Optional; das Detail geht in den Entlassungsbericht' })}<div class="notice-strip">Der Entlassungsbericht wird aus der bereits dokumentierten Patientenakte erstellt und freigegeben. Falls noch kein Entlassungsbrief angelegt wurde, wird ein Bericht aus den vorhandenen Daten erzeugt.</div>`;
   }
-  const disabled = type === 'transfer' || (type === 'discharge' && !state.doctors?.length);
-  modal(title, `<form class="inline-form" id="patient-action-form" data-patient-action-form="${type}">${fields}<div class="modal-actions"><button class="button ${type === 'discharge' ? 'danger' : ''}" type="submit" ${disabled ? 'disabled' : ''}>${type === 'discharge' ? 'Entlassung abschließen und Briefentwurf erstellen' : type === 'transfer' ? 'In ausgewählten Raum verlegen' : 'Speichern'}</button><button class="button secondary" type="button" data-action="patient-detail">Zurück zur Akte</button></div></form>`, type !== 'transfer', 'Patientenakte');
+  const disabled = type === 'transfer';
+  modal(title, `<form class="inline-form" id="patient-action-form" data-patient-action-form="${type}">${fields}<div class="modal-actions"><button class="button ${type === 'discharge' ? 'danger' : ''}" type="submit" ${disabled ? 'disabled' : ''}>${type === 'discharge' ? 'Entlassen und Bericht abschließen' : type === 'transfer' ? 'In ausgewählten Raum verlegen' : 'Speichern'}</button><button class="button secondary" type="button" data-action="patient-detail">Zurück zur Akte</button></div></form>`, type !== 'transfer', 'Patientenakte');
 }
 
 async function admissionForm() {
@@ -1571,7 +1568,8 @@ async function admissionForm() {
     `),
     '<div class="form-actions"><span class="hint">Nur fiktive Daten für das FiveM-Rollenspiel eintragen.</span><button class="button" type="submit" disabled>Aufnahme speichern</button></div>',
   ];
-  modal('Neue Aufnahme', `<form id="admission-form" class="form-grid">${sections.join('')}</form>`, false, 'Patientenaufnahme');
+  const submissionKey = globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `admission-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  modal('Neue Aufnahme', `<form id="admission-form" class="form-grid" data-submission-key="${escapeHtml(submissionKey)}">${sections.join('')}</form>`, false, 'Patientenaufnahme');
 }
 function addStaffForm() {
   const allRoles = Object.values(departmentRoles).flat();
@@ -1714,7 +1712,7 @@ async function submitForm(form) {
     if (!data.firstName?.trim() && !data.lastName?.trim() && !data.codename?.trim()) throw new Error('Bitte einen Namen oder einen Decknamen angeben.');
     if (!data.admissionReason?.trim()) throw new Error('Bitte den Aufnahmegrund oder die Beschwerden eintragen.');
     if (data.initialDiagnosis?.trim() && !data.initialDiagnosisJustification?.trim()) throw new Error('Bitte die Verdachtsdiagnose begründen.');
-    const patient = await api('/api/patients', { method: 'POST', body: data });
+    const patient = await api('/api/patients', { method: 'POST', body: { ...data, admissionKey: form.dataset.submissionKey || '' } });
     document.querySelector('#modal-root').innerHTML = '';
     await loadView('patients');
     patientDetail(patient);
@@ -1817,13 +1815,14 @@ async function submitForm(form) {
     showToast('Dokument wurde hochgeladen.');
   } else if (form.id === 'document-form') {
     const patient = state.patients.find((item) => item.id === state.activePatient);
-    const patientDocument = await api(`/api/patients/${patient.id}/documents`, { method: 'POST', body: { ...data, type: 'Arztbrief' } });
+    const documentType = form.dataset.documentType || 'Arztbrief';
+    const patientDocument = await api(`/api/patients/${patient.id}/documents`, { method: 'POST', body: { ...data, type: documentType } });
     patient.documents ||= [];
     patient.documents.unshift(patientDocument);
-    patient.events.unshift({ type: 'Arztbrief erstellt', text: `${patientDocument.title} · Entwurf für ${patientDocument.recipient}`, at: patientDocument.createdAt });
+    patient.events.unshift({ type: `${documentType} erstellt`, text: `${patientDocument.title} · Entwurf für ${patientDocument.recipient}`, at: patientDocument.createdAt });
     render();
     patientDetail(patient);
-    showToast('Arztbrief wurde als Entwurf gespeichert.');
+    showToast(`${documentType} wurde als Entwurf gespeichert.`);
   } else if (form.id === 'complete-surgery-report-form') {
     const patient = state.patients.find((item) => item.id === form.dataset.patientId);
     if (!patient) throw new Error('Patient nicht gefunden.');
@@ -2218,6 +2217,9 @@ app.addEventListener('click', async (event) => {
     else if (action === 'create-letter') {
       const patient = state.patients.find((item) => item.id === state.activePatient);
       if (patient) await openDocumentForm(patient);
+    } else if (action === 'create-discharge-letter') {
+      const patient = state.patients.find((item) => item.id === state.activePatient);
+      if (patient) await openDocumentForm(patient, null, 'Entlassungsbrief');
     } else if (action === 'add-diagnosis') {
       diagnosisForm();
     } else if (action === 'add-vitals') {
@@ -2354,8 +2356,7 @@ app.addEventListener('submit', async (event) => {
   const form = event.target.closest('form');
   if (!form) return;
   event.preventDefault();
-  const submitButton = ['application-form', 'application-departments-form', 'applicant-auth-form', 'applicant-password-form', 'applicant-reset-form', 'applicant-message-form', 'staff-application-message-form', 'patient-document-upload-form'].includes(form.id)
-    ? form.querySelector('button[type="submit"]') : null;
+  const submitButton = form.querySelector('button[type="submit"]');
   if (submitButton?.disabled) return;
   if (submitButton) submitButton.disabled = true;
   try {

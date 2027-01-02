@@ -1044,7 +1044,7 @@ async function handleApi(request, response, url) {
     store.patients.unshift(patient);
     store.rescueMissions.unshift(mission);
     await persist();
-    await notifyDiscord(
+    void notifyDiscord(
       'prearrivals',
       'Neue Rettungsdienst-Voranmeldung',
       `Rettungsmittel: ${discordText(prearrival.unit)} · Zielbereich: ${discordText(prearrival.destination)} · Geplante Übergabe: ${discordText(prearrival.arrivalTime)}. Einsatz- und Patientendetails bleiben im geschützten Mitarbeiterportal.`,
@@ -1104,7 +1104,7 @@ async function handleApi(request, response, url) {
     const submissionSummary = submissionType === 'Antrag'
       ? `Antragsart: ${discordText(application.requestType)} · Vorgang: ${application.id.slice(0, 8)}`
       : `Bereich: ${discordText(application.department)} · Vorgang: ${application.id.slice(0, 8)}`;
-    await notifyDiscord(requestChannel, submissionTitle, `${submissionSummary}. Bitte im Mitarbeiterportal prüfen.`);
+    void notifyDiscord(requestChannel, submissionTitle, `${submissionSummary}. Bitte im Mitarbeiterportal prüfen.`);
     return sendJson(response, 201, {
       ok: true,
       id: application.id,
@@ -1630,6 +1630,11 @@ async function handleApi(request, response, url) {
   if (route === '/api/patients' && method === 'POST') {
     if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     const body = await readBody(request);
+  const admissionKey = String(body.admissionKey || '').trim().slice(0, 100);
+  if (admissionKey) {
+    const existing = store.patients.find((patient) => patient.admissionKey === admissionKey);
+    if (existing) return sendJson(response, 201, existing);
+  }
     const firstName = String(body.firstName || '').trim();
     const lastName = String(body.lastName || '').trim();
     const codenameMap = { 'Männlich': 'John Doe', 'Weiblich': 'Jane Doe', 'Divers': 'Alex Doe', 'Keine Angabe': 'Unbekannter Patient' };
@@ -1654,6 +1659,7 @@ async function handleApi(request, response, url) {
     if (initialDiagnosis) events.unshift({ type: 'Verdachtsdiagnose aufgenommen', text: `${initialDiagnosis.name} · ${initialDiagnosis.justification}`, at: initialDiagnosis.at });
     const patient = {
       id: id(), caseId: newCaseId(), firstName: firstName.slice(0, 80), lastName: lastName.slice(0, 80), codename: codename.slice(0, 80),
+      admissionKey,
       dob: dobUnknown ? '' : String(body.dob || ''), dobUnknown, estimatedAge, gender: String(body.gender || ''), insurance: String(body.insurance || ''),
       bloodType: String(body.bloodType || ''), allergies: String(body.allergies || ''),
       admissionReason,
@@ -1677,7 +1683,7 @@ async function handleApi(request, response, url) {
     }, user.displayName);
     store.patients.unshift(patient);
     await persist();
-    await notifyDiscord(
+    void notifyDiscord(
       'patientAdmissions',
       'Neue Patientenaufnahme',
       `Zielbereich: ${discordText(patient.destinationCategory)} · Status: ${discordText(patient.status)}. Identifizierende und medizinische Details bleiben in der geschützten Patientenakte.`,
@@ -1761,7 +1767,7 @@ async function handleApi(request, response, url) {
     if (method === 'GET' && !documentsRoute[2]) return sendJson(response, 200, patient.documents.map(safeDocument));
     if (method === 'POST' && !documentsRoute[2]) {
       const body = await readBody(request);
-      if (!['Arztbrief', 'OP-Bericht', 'Upload'].includes(body.type)) return sendJson(response, 400, { error: 'Unbekannter Dokumenttyp.' });
+      if (!['Arztbrief', 'Entlassungsbrief', 'OP-Bericht', 'Upload'].includes(body.type)) return sendJson(response, 400, { error: 'Unbekannter Dokumenttyp.' });
       const now = new Date().toISOString();
       if (body.type === 'Upload') {
         const validated = validateAttachment(body.attachment);
@@ -1825,13 +1831,13 @@ async function handleApi(request, response, url) {
           surgery.completedAt ||= document.performedAt;
         }
         await persist();
-        await notifyDiscord(
+        void notifyDiscord(
           'operationReports',
           'Neuer Operationsbericht',
           `Berichtstyp: OP-Bericht · Status: ${discordText(document.status)} · Dokumentiert: ${discordText(document.performedAt)}. Eingriff und Patientendetails bleiben im geschützten Mitarbeiterportal.`,
         );
         if (document.anesthesia && document.anesthesia !== 'Keine Angabe') {
-          await notifyDiscord(
+          void notifyDiscord(
             'anesthesiaReports',
             'Neue Anästhesiedokumentation',
             `Anästhesieangaben wurden am ${discordText(document.performedAt)} in einem OP-Bericht gespeichert. Patientenspezifische Details bleiben im geschützten Mitarbeiterportal.`,
@@ -1841,8 +1847,9 @@ async function handleApi(request, response, url) {
       }
       const treatingDoctor = store.users.find((account) => account.id === body.treatingDoctorUserId && account.role === 'klinik');
       if (!treatingDoctor) return sendJson(response, 400, { error: 'Bitte einen behandelnden Arzt aus dem Klinikteam zuweisen.' });
+      const documentType = body.type === 'Entlassungsbrief' ? 'Entlassungsbrief' : 'Arztbrief';
       const document = {
-        id: id(), type: 'Arztbrief', title: requiredText(body.title, 'Betreff', 160),
+        id: id(), type: documentType, title: requiredText(body.title, 'Betreff', 160),
         recipient: requiredText(body.recipient, 'Empfänger', 160),
         diagnosis: String(body.diagnosis || '').slice(0, 3000), findings: String(body.findings || '').slice(0, 3000),
         treatment: String(body.treatment || '').slice(0, 5000), course: String(body.course || '').slice(0, 5000),
@@ -1852,7 +1859,7 @@ async function handleApi(request, response, url) {
         createdAt: now, updatedAt: now,
       };
       patient.documents.unshift(document);
-      patient.events.unshift({ type: 'Arztbrief erstellt', text: `${document.title} · Entwurf für ${document.recipient}`, at: now });
+      patient.events.unshift({ type: `${documentType} erstellt`, text: `${document.title} · Entwurf für ${document.recipient}`, at: now });
       await persist();
       return sendJson(response, 201, document);
     }
@@ -2070,25 +2077,42 @@ async function handleApi(request, response, url) {
         patient.events.unshift({ type: 'OP dokumentiert', text: surgery.procedure, at: now });
       } else if (body.type === 'discharge') {
         if (patient.status !== 'Stationär') return sendJson(response, 409, { error: 'Der Patient ist bereits entlassen.' });
-        const treatingDoctor = store.users.find((account) => account.id === body.treatingDoctorUserId && account.role === 'klinik');
-        if (!treatingDoctor) return sendJson(response, 400, { error: 'Bitte einen behandelnden Arzt aus dem Klinikteam zuweisen.' });
+        const dischargeTypes = ['Nach Hause', 'Verlegung', 'Gegen ärztlichen Rat', 'Verstorben', 'Sonstige'];
+        const dischargeType = String(body.dischargeType || '').trim();
+        if (!dischargeTypes.includes(dischargeType)) return sendJson(response, 400, { error: 'Bitte die Entlassungsart auswählen.' });
         patient.status = 'Entlassen';
         patient.dischargedAt = now;
-        patient.dischargeNote = String(body.note || body.recommendations || '').slice(0, 2000);
+        patient.dischargeType = dischargeType;
+        patient.dischargeNote = String(body.note || '').slice(0, 2000);
         patient.documents ||= [];
-        const dischargeLetter = {
-          id: id(), type: 'Entlassungsbrief', title: `Entlassungsbrief · ${patient.lastName}, ${patient.firstName}`,
-          recipient: String(body.recipient || 'Weiterbehandelnde Stelle').slice(0, 160),
-          diagnosis: String(body.diagnosis || '').slice(0, 3000), findings: String(body.findings || '').slice(0, 3000),
-          treatment: String(body.treatment || '').slice(0, 5000), course: String(body.course || body.note || '').slice(0, 5000),
-          recommendations: String(body.recommendations || '').slice(0, 4000), status: 'Entwurf',
-          createdByUserId: user.id, createdByName: user.displayName,
-          treatingDoctorUserId: treatingDoctor.id, treatingDoctorName: treatingDoctor.displayName,
-          createdAt: now, updatedAt: now,
-        };
-        patient.documents.unshift(dischargeLetter);
-        patient.events.unshift({ type: 'Entlassungsbrief erstellt', text: `${dischargeLetter.title} · Entwurf`, at: now });
-        patient.events.unshift({ type: 'Entlassung', text: patient.dischargeNote || `Entlassen durch ${user.displayName}`, at: now });
+        let dischargeLetter = patient.documents.find((document) => document.type === 'Entlassungsbrief' && document.status === 'Entwurf');
+        if (dischargeLetter) {
+          dischargeLetter.status = 'Freigegeben';
+          dischargeLetter.approvedAt = now;
+          dischargeLetter.approvedByUserId = user.id;
+          dischargeLetter.approvedByName = user.displayName;
+          dischargeLetter.updatedAt = now;
+          dischargeLetter.dischargeType = dischargeType;
+          if (patient.dischargeNote) {
+            dischargeLetter.course = [dischargeLetter.course, `Entlassung: ${dischargeType}. ${patient.dischargeNote}`].filter(Boolean).join('\n');
+          }
+          patient.events.unshift({ type: 'Entlassungsbrief freigegeben', text: `${dischargeLetter.title} · ${dischargeType}`, at: now });
+        } else {
+          const latestDiagnoses = patient.diagnoses?.map((diagnosis) => `${diagnosis.classification}: ${diagnosis.name}`).join('\n') || '';
+          dischargeLetter = {
+            id: id(), type: 'Entlassungsbrief', title: `Entlassungsbrief · ${patient.lastName || patient.codename || 'Unbekannter Patient'}, ${patient.firstName}`,
+            recipient: 'Weiterbehandelnde Stelle', diagnosis: latestDiagnoses,
+            findings: '', treatment: '', course: `Entlassung: ${dischargeType}${patient.dischargeNote ? `. ${patient.dischargeNote}` : ''}`,
+            recommendations: '', status: 'Freigegeben', dischargeType,
+            createdByUserId: user.id, createdByName: user.displayName,
+            treatingDoctorUserId: user.id, treatingDoctorName: user.displayName,
+            approvedAt: now, approvedByUserId: user.id, approvedByName: user.displayName,
+            createdAt: now, updatedAt: now,
+          };
+          patient.documents.unshift(dischargeLetter);
+          patient.events.unshift({ type: 'Entlassungsbrief erstellt und freigegeben', text: `${dischargeLetter.title} · ${dischargeType}`, at: now });
+        }
+        patient.events.unshift({ type: 'Entlassung', text: `${dischargeType}${patient.dischargeNote ? ` · ${patient.dischargeNote}` : ''}`, at: now });
       } else {
         return sendJson(response, 400, { error: 'Unbekannte Patientenaktion.' });
       }
@@ -2098,20 +2122,20 @@ async function handleApi(request, response, url) {
     if (patientMatch[2] && body.type === 'transfer') {
       const transferSummary = `Bereich: ${discordText(previousDestinationCategory)} → ${discordText(patient.destinationCategory)} · Status: ${discordText(patient.status)}.`;
       if (admissionFromPrearrival) {
-        await notifyDiscord('patientAdmissions', 'Patientenaufnahme aus Voranmeldung', `Zielbereich: ${discordText(patient.destinationCategory)} · Status: ${discordText(patient.status)}. Details bleiben im geschützten Mitarbeiterportal.`);
+        void notifyDiscord('patientAdmissions', 'Patientenaufnahme aus Voranmeldung', `Zielbereich: ${discordText(patient.destinationCategory)} · Status: ${discordText(patient.status)}. Details bleiben im geschützten Mitarbeiterportal.`);
       } else {
-        await notifyDiscord('patientTransfers', 'Patientenverlegung erfasst', `${transferSummary} Patientenidentität und Zimmer bleiben im geschützten Mitarbeiterportal.`);
+        void notifyDiscord('patientTransfers', 'Patientenverlegung erfasst', `${transferSummary} Patientenidentität und Zimmer bleiben im geschützten Mitarbeiterportal.`);
         if (patient.destinationCategory === 'Intensivstation') {
-          await notifyDiscord('icuTransfers', 'Verlegung auf die Intensivstation', `${transferSummary} Details bitte im geschützten Mitarbeiterportal prüfen.`);
+          void notifyDiscord('icuTransfers', 'Verlegung auf die Intensivstation', `${transferSummary} Details bitte im geschützten Mitarbeiterportal prüfen.`);
         }
       }
     } else if (patientMatch[2] && body.type === 'consult') {
-      await notifyDiscord('consults', 'Neue Konsilanfrage', `Fachbereich: ${discordText(body.specialty)}. Fragestellung und Patientenidentität bleiben im geschützten Mitarbeiterportal.`);
+      void notifyDiscord('consults', 'Neue Konsilanfrage', `Fachbereich: ${discordText(body.specialty)}. Fragestellung und Patientenidentität bleiben im geschützten Mitarbeiterportal.`);
     } else if (patientMatch[2] && body.type === 'discharge') {
-      await notifyDiscord('discharges', 'Entlassungsmanagement', `Status: ${discordText(patient.status)} · Entlassungsbrief: als Entwurf angelegt · Zeitpunkt: ${discordText(patient.dischargedAt)}. Patientendetails bleiben im geschützten Mitarbeiterportal.`);
+      void notifyDiscord('discharges', 'Entlassungsmanagement', `Status: ${discordText(patient.status)} · Entlassungsbrief: freigegeben · Entlassungsart: ${discordText(patient.dischargeType)} · Zeitpunkt: ${discordText(patient.dischargedAt)}. Patientendetails bleiben im geschützten Mitarbeiterportal.`);
     } else if (patientMatch[2] && body.type === 'surgery') {
       const surgery = patient.surgeries[0];
-      await notifyDiscord(
+      void notifyDiscord(
         'surgeryPlanning',
         'Neue OP-Planung',
         `Geplant für: ${discordText(surgery.scheduledAt)} · Status: ${discordText(surgery.status)}. Eingriffs- und Patientendetails bleiben im geschützten Mitarbeiterportal.`,
@@ -2229,7 +2253,7 @@ async function handleApi(request, response, url) {
       Versetzung: ['staffTransfers', 'Personalversetzung'],
     }[body.type];
     if (staffNotification) {
-      await notifyDiscord(staffNotification[0], staffNotification[1], `${discordText(person.name)} · ${discordText(person.role)} · ${discordText(person.department)}. Bitte Vermerk im Mitarbeiterportal prüfen.`);
+      void notifyDiscord(staffNotification[0], staffNotification[1], `${discordText(person.name)} · ${discordText(person.role)} · ${discordText(person.department)}. Bitte Vermerk im Mitarbeiterportal prüfen.`);
     }
     return sendJson(response, 200, person);
   }

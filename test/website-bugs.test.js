@@ -412,6 +412,44 @@ test('Konsilrückmeldung erscheint in der Patientenakte ohne interne Notiz', asy
   assert.equal(JSON.stringify(updated.body).includes('Nur fachintern'), false);
 });
 
+test('Wiederholte Patientenaufnahme erzeugt keinen Doppel-Eintrag und Entlassung finalisiert den Bericht', async (t) => {
+  const { request } = await fixture(t);
+  const admission = {
+    firstName: 'Idempotent', lastName: 'Patient', admissionReason: 'Testaufnahme',
+    roomId: '7', bedId: '7-1', destinationCategory: 'Schockraum', admissionKey: 'admission-test-key',
+  };
+  const first = await request('/api/patients', 'POST', admission);
+  const second = await request('/api/patients', 'POST', admission);
+  assert.equal(first.status, 201);
+  assert.equal(second.status, 201);
+  assert.equal(first.body.id, second.body.id);
+  assert.equal((await request('/api/patients')).body.filter((patient) => patient.admissionKey === 'admission-test-key').length, 1);
+
+  const doctor = await request('/api/users', 'POST', {
+    username: 'entlassungsarzt', displayName: 'Entlassungsarzt', password: 'test-password-123', role: 'klinik',
+  });
+  assert.equal(doctor.status, 201);
+  const letter = await request(`/api/patients/${first.body.id}/documents`, 'POST', {
+    type: 'Entlassungsbrief',
+    title: 'Entlassungsbrief Test',
+    recipient: 'Weiterbehandelnde Stelle',
+    treatingDoctorUserId: doctor.body.id,
+    diagnosis: 'Testdiagnose',
+  });
+  assert.equal(letter.status, 201, JSON.stringify(letter.body));
+  assert.equal(letter.body.type, 'Entlassungsbrief');
+
+  const discharged = await request(`/api/patients/${first.body.id}/actions`, 'PATCH', {
+    type: 'discharge', dischargeType: 'Nach Hause', note: 'Ambulante Weiterbetreuung',
+  });
+  assert.equal(discharged.status, 200);
+  assert.equal(discharged.body.status, 'Entlassen');
+  assert.equal(discharged.body.dischargeType, 'Nach Hause');
+  const finalLetter = discharged.body.documents.find((document) => document.type === 'Entlassungsbrief');
+  assert.equal(finalLetter.status, 'Freigegeben');
+  assert.equal(finalLetter.dischargeType, 'Nach Hause');
+});
+
 test('OP-Abschluss und Bericht werden gemeinsam validiert und gespeichert', async (t) => {
   const { request } = await fixture(t);
   const patient = (await request('/api/patients', 'POST', {
