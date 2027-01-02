@@ -40,6 +40,69 @@ function createPortal() {
   return { context, listeners, allListeners, app, modalRoot, input, storage };
 }
 
+test('Wiederaufnahme sucht nach Namen, unterscheidet Fälle und übernimmt nur Stammdaten', async () => {
+  const { context, listeners, allListeners } = createPortal();
+  vm.runInContext(`
+    state.patients = [
+      { id: 'old', caseId: 'UKF-ALT', firstName: 'Alex', lastName: 'Beispiel', dob: '1990-01-02',
+        status: 'Entlassen', insurance: 'Versicherung', emergencyName: 'Kontakt', allergies: 'Altbefund' },
+      { id: 'other', caseId: 'UKF-ANDERS', firstName: 'Alex', lastName: 'Beispiel', dob: '1980-01-02', status: 'Entlassen' },
+    ];
+    globalThis.inputs = Object.fromEntries(['previousPatientId', 'firstName', 'lastName', 'gender', 'insurance',
+      'emergencyName', 'emergencyRelation', 'emergencyPhone', 'codenameUse', 'codename', 'dobUnknown', 'dob',
+      'estimatedAge', 'allergies'].map((name) => [name, { value: '' }]));
+    globalThis.ageField = { style: {} };
+    globalThis.selectedLabel = {};
+    globalThis.form = {
+      elements: inputs,
+      querySelector: (selector) => selector === '#estimated-age-field' ? ageField : selectedLabel,
+    };
+  `, context);
+  const results = vm.runInContext("admissionSearchResults('Beispiel')", context);
+  assert.match(results, /UKF-ALT/);
+  assert.match(results, /UKF-ANDERS/);
+  assert.match(results, /data-select-previous-patient="old"/);
+  const resultsContainer = {};
+  listeners.input({ target: {
+    value: 'Beispiel',
+    matches: (selector) => selector === '[data-admission-patient-search]',
+    closest: () => ({ querySelector: () => resultsContainer }),
+  } });
+  assert.match(resultsContainer.innerHTML, /data-select-previous-patient="old"/);
+  const choice = { dataset: { selectPreviousPatient: 'old' }, closest: () => context.form };
+  await allListeners.click[0]({ target: { closest: (selector) => selector === '[data-select-previous-patient]' ? choice : null } });
+  assert.equal(context.inputs.previousPatientId.value, 'old');
+  assert.equal(context.inputs.dob.value, '1990-01-02');
+  assert.equal(context.inputs.insurance.value, 'Versicherung');
+  assert.equal(context.inputs.emergencyName.value, 'Kontakt');
+  assert.equal(context.inputs.allergies.value, '');
+  assert.match(context.selectedLabel.textContent, /Identität/);
+  vm.runInContext("state.patients.unshift({ id: 'new', personId: 'old', status: 'Stationär' })", context);
+  const activeResults = vm.runInContext("admissionSearchResults('Beispiel')", context);
+  assert.doesNotMatch(activeResults, /data-select-previous-patient="old"/);
+  assert.match(activeResults, /data-select-previous-patient="other"/);
+  assert.match(vm.runInContext('priorPatientCasesMarkup(state.patients[0])', context), /data-open-patient="old"/);
+});
+
+test('Sichtungskategorien werden in Liste, Akte und Auswahl einheitlich gekennzeichnet', async () => {
+  const { context, listeners, modalRoot } = createPortal();
+  vm.runInContext("state.user = { id: 'arzt', role: 'klinik' }; state.patientDetailTab = 'uebersicht';", context);
+  for (const [category, label] of [['SKI', 'SK I · Rot'], ['SKII', 'SK II · Gelb'], ['SKIII', 'SK III · Grün'], ['SKIV', 'SK IV · Blau']]) {
+    context.category = category;
+    const table = vm.runInContext("patientTable([{ id: 'p', triageCategory: category }])", context);
+    assert.ok(table.includes(`data-triage-category="${category}">${label}</span>`));
+    vm.runInContext("patientDetail({ id: 'p', triageCategory: category })", context);
+    assert.ok(modalRoot.innerHTML.includes(`data-triage-category="${category}"><strong>Patientenklasse</strong><span>${label}</span>`));
+    const select = vm.runInContext("field('Patientenklasse', 'triageCategory', { choices: ['SKI', 'SKII', 'SKIII', 'SKIV'], value: category })", context);
+    assert.ok(select.includes(`value="${category}" data-triage-category="${category}" selected>${label}</option>`));
+  }
+  const select = { value: 'SKIV', dataset: {}, matches: (selector) => selector === 'select[data-triage-category]' };
+  await listeners.change({ target: select });
+  assert.equal(select.dataset.triageCategory, 'SKIV');
+  const noCategory = vm.runInContext("patientTable([{ id: 'p' }])", context);
+  assert.match(noCategory, /Nicht gesetzt/);
+});
+
 test('Bewerbungsformular und Verwaltung zeigen nur freigegebene Bereiche', () => {
   const { context } = createPortal();
   vm.runInContext("state.applicantUser = { username: 'test' }; state.openApplicationDepartments = ['Pflegedienst', 'Rettungsdienst'];", context);
@@ -539,7 +602,7 @@ test('Aufnahmeformular bietet ankreuzbares xABCDE ohne manuellen Übergabeanhang
   vm.runInContext(`
     ensureFloorPlan = async () => {};
     destinationSelectorMarkup = () => '<div id="destination-selector"></div>';
-    state.patients = [{}];
+    api = async () => [];
   `, context);
 
   await vm.runInContext('admissionForm()', context);

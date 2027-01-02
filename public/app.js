@@ -369,6 +369,10 @@ function patientDisplayName(patient) {
   return patient.codename ? `Deckname: ${patient.codename}` : 'Unbekannter Patient';
 }
 
+function triageLabel(category) {
+  return ({ SKI: 'SK I · Rot', SKII: 'SK II · Gelb', SKIII: 'SK III · Grün', SKIV: 'SK IV · Blau' })[category] || category;
+}
+
 function initials(value = '') {
   return value.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('') || 'UK';
 }
@@ -757,7 +761,7 @@ function patientTable(patients) {
   if (!patients.length) return '<div class="empty-state"><strong>Keine Patienten gefunden</strong>Ändere die Suche oder nimm einen neuen Patienten auf.</div>';
   return `<div class="table-wrap"><table><thead><tr><th>Patient / Fall</th><th>Klasse</th><th>Zielbereich / Raum</th><th>Nächster Schritt</th><th>Status</th><th></th></tr></thead><tbody>${patients.map((patient) => {
     const patientName = patientDisplayName(patient);
-    return `<tr><td><strong>${escapeHtml(patientName)}</strong><span class="subline">${escapeHtml(patient.caseId || 'Fall-ID fehlt')}</span></td><td>${patient.triageCategory ? `<span class="badge alert">${escapeHtml(patient.triageCategory)}</span>` : '<span class="hint">Nicht gesetzt</span>'}</td><td>${escapeHtml(patient.station || 'Noch nicht zugewiesen')}<span class="subline">${patient.floor ? `${escapeHtml(patient.floor)} · ` : ''}${escapeHtml(patient.bed)}</span></td><td>${escapeHtml(patient.coordination?.nextStep || 'Noch nicht festgelegt')}${patient.coordination?.dueAt ? `<span class="subline">Frist: ${formatDate(patient.coordination.dueAt, true)}</span>` : ''}</td><td><span class="badge ${patient.status === 'Entlassen' ? 'warn' : ''}">${escapeHtml(patient.status)}</span></td><td><button class="table-action" type="button" data-open-patient="${patient.id}">Akte öffnen →</button></td></tr>`;
+    return `<tr><td><strong>${escapeHtml(patientName)}</strong><span class="subline">${escapeHtml(patient.caseId || 'Fall-ID fehlt')}</span></td><td>${patient.triageCategory ? `<span class="badge triage-badge" data-triage-category="${escapeHtml(patient.triageCategory)}">${escapeHtml(triageLabel(patient.triageCategory))}</span>` : '<span class="hint">Nicht gesetzt</span>'}</td><td>${escapeHtml(patient.station || 'Noch nicht zugewiesen')}<span class="subline">${patient.floor ? `${escapeHtml(patient.floor)} · ` : ''}${escapeHtml(patient.bed)}</span></td><td>${escapeHtml(patient.coordination?.nextStep || 'Noch nicht festgelegt')}${patient.coordination?.dueAt ? `<span class="subline">Frist: ${formatDate(patient.coordination.dueAt, true)}</span>` : ''}</td><td><span class="badge ${patient.status === 'Entlassen' ? 'warn' : ''}">${escapeHtml(patient.status)}</span></td><td><button class="table-action" type="button" data-open-patient="${patient.id}">Akte öffnen →</button></td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 
@@ -1175,10 +1179,11 @@ function field(label, name, options = {}) {
   const resolvedStep = step || (type === 'datetime-local' ? '60' : '');
   const common = `lang="de" id="${escapeHtml(controlId)}" name="${name}" ${required ? 'required' : ''} ${min ? `min="${min}"` : ''} ${resolvedStep ? `step="${resolvedStep}"` : ''} ${maxLength ? `maxlength="${maxLength}"` : ''}`;
   let control;
-  if (choices.length || type === 'select') control = `<select ${common}><option value="">Bitte auswählen</option>${choices.map((choice) => {
+  const triageSelect = name === 'triageCategory';
+  if (choices.length || type === 'select') control = `<select ${common}${triageSelect ? ` data-triage-category="${escapeHtml(value)}"` : ''}><option value="">Bitte auswählen</option>${choices.map((choice) => {
     const optionValue = typeof choice === 'string' ? choice : choice.value;
-    const optionLabel = typeof choice === 'string' ? choice : choice.label;
-    return `<option value="${escapeHtml(optionValue)}" ${String(optionValue) === String(value) ? 'selected' : ''}>${escapeHtml(optionLabel)}</option>`;
+    const optionLabel = triageSelect ? triageLabel(optionValue) : typeof choice === 'string' ? choice : choice.label;
+    return `<option value="${escapeHtml(optionValue)}"${triageSelect ? ` data-triage-category="${escapeHtml(optionValue)}"` : ''} ${String(optionValue) === String(value) ? 'selected' : ''}>${escapeHtml(optionLabel)}</option>`;
   }).join('')}</select>`;
   else if (type === 'textarea') control = `<textarea ${common} placeholder="${escapeHtml(placeholder)}">${escapeHtml(value)}</textarea>`;
   else control = `<input ${common} type="${type}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}">`;
@@ -1292,12 +1297,23 @@ function patientFlowMarkup(patient) {
   return `<h3 class="section-title">Fallkoordination</h3><div class="record-grid"><div class="info-cell"><small>Gemeinsame Fall-ID</small><strong>${escapeHtml(patient.caseId || 'Noch nicht vergeben')}</strong></div><div class="info-cell"><small>Fallverantwortung</small><strong>${escapeHtml(coordination.responsibleName || 'Noch nicht festgelegt')}</strong></div></div><form id="patient-coordination-form" class="workflow-form" data-patient-id="${escapeHtml(patient.id)}">${field('Fallverantwortliche Person', 'responsibleName', { value: coordination.responsibleName || '', maxLength: 120 })}${field('Frist für nächsten Schritt', 'dueAt', { type: 'datetime-local', value: toLocalDateTime(coordination.dueAt) })}${field('Nächster Schritt / Wiedervorlage', 'nextStep', { type: 'textarea', value: coordination.nextStep || '', full: true, maxLength: 500 })}<button class="button small" type="submit">Koordination speichern</button></form><h3 class="section-title">Verknüpfte Rettungseinsätze</h3>${missionMarkup}<h3 class="section-title">Aufnahme- und Entlassungschecklisten</h3>${checklistMarkup}${patient.status === 'Stationär' && !hasOpenDischarge ? `<button class="button small secondary" type="button" data-patient-checklist-start="${escapeHtml(patient.id)}">Entlassungs-Checkliste starten</button>` : ''}`;
 }
 
+function relatedPatientCases(patient) {
+  const personId = patient.personId || patient.id;
+  return state.patients.filter((item) => item.id !== patient.id && (item.personId || item.id) === personId);
+}
+
+function priorPatientCasesMarkup(patient) {
+  const cases = relatedPatientCases(patient);
+  if (!cases.length) return '<div class="hint">Keine weiteren verknüpften Aufenthalte.</div>';
+  return `<div class="history-list">${cases.map((item) => `<div class="history-row"><span class="history-pin"></span><div class="history-text"><strong>${escapeHtml(item.caseId || 'Fall-ID fehlt')} · ${escapeHtml(item.status)}</strong><small>Aufnahme: ${formatDate(item.createdAt)} · Entlassung: ${formatDate(item.dischargedAt)}</small><button class="table-action" type="button" data-open-patient="${escapeHtml(item.id)}">Fall und Vorgeschichte öffnen →</button></div></div>`).join('')}</div>`;
+}
+
 function patientDetail(patient) {
   state.activePatient = patient.id;
   const events = [...(patient.events || [])].sort((left, right) => new Date(right.at) - new Date(left.at));
   const allergy = patient.allergies ? `<div class="allergy-banner"><strong>Allergien / Unverträglichkeiten:</strong> ${escapeHtml(patient.allergies)}</div>` : '<div class="allergy-banner no-allergies"><strong>Keine Allergien dokumentiert</strong></div>';
   const triageBanner = patient.triageCategory
-    ? `<div class="triage-banner"><strong>Patientenklasse</strong><span>${escapeHtml(patient.triageCategory)}</span></div>`
+    ? `<div class="triage-banner" data-triage-category="${escapeHtml(patient.triageCategory)}"><strong>Patientenklasse</strong><span>${escapeHtml(triageLabel(patient.triageCategory))}</span></div>`
     : '<div class="triage-banner unassigned"><strong>Patientenklasse</strong><span>Nicht gesetzt</span></div>';
   const medicalItems = `<div class="record-grid"><div class="info-cell"><small>Blutdruck</small><strong>${escapeHtml(patient.vitals?.bloodPressure || 'Nicht erhoben')}</strong></div><div class="info-cell"><small>Puls</small><strong>${escapeHtml(patient.vitals?.pulse || 'Nicht erhoben')}</strong></div><div class="info-cell"><small>Temperatur</small><strong>${escapeHtml(patient.vitals?.temperature || 'Nicht erhoben')}</strong></div><div class="info-cell"><small>Sauerstoffsättigung</small><strong>${escapeHtml(patient.vitals?.oxygen || 'Nicht erhoben')}</strong></div><div class="info-cell"><small>Blutzucker</small><strong>${escapeHtml(patient.vitals?.bloodGlucose || 'Nicht erhoben')}</strong></div><div class="info-cell"><small>ETCO₂</small><strong>${escapeHtml(patient.vitals?.etco2 || 'Nicht erhoben')}</strong></div><div class="info-cell"><small>Atemfrequenz</small><strong>${escapeHtml(patient.vitals?.respiratoryRate || 'Nicht erhoben')}</strong></div></div>`;
   const vitalTrend = vitalsHistoryMarkup(patient);
@@ -1322,10 +1338,10 @@ function patientDetail(patient) {
   const contentWithRescue = `${prearrivalNotice}${assignment}${content
     .replace('<div class="modal-actions">', '<h3 class="section-title">Versorgungsaktionen</h3><div class="modal-actions">')
     .replace('<h3 class="section-title">Notfallkontakte und Angehörige</h3>', `${rescueSection}<h3 class="section-title">Notfallkontakte und Angehörige</h3>`)
-    .replace('<h3 class="section-title">Aufnahmegrund</h3>', `${patientFlow}<h3 class="section-title">Aufnahmegrund</h3>`)}`;
+    .replace('<h3 class="section-title">Aufnahmegrund</h3>', `${patientFlow}<h3 class="section-title">Weitere Aufenthalte</h3>${priorPatientCasesMarkup(patient)}<h3 class="section-title">Aufnahmegrund</h3>`)}`;
   const patientSections = contentWithRescue.split(/(?=<h3 class="section-title">)/);
   const patientTabs = [
-    { id: 'uebersicht', label: 'Übersicht', sections: ['Aufnahmegrund', 'Diagnosen und Verdachtsdiagnosen'] },
+    { id: 'uebersicht', label: 'Übersicht', sections: ['Weitere Aufenthalte', 'Aufnahmegrund', 'Diagnosen und Verdachtsdiagnosen'] },
     { id: 'versorgung', label: 'Versorgung', sections: ['Vitalwerte', 'Vitalverlauf', 'xABCDE', 'Versorgungsaktionen'] },
     { id: 'kontakte', label: 'Kontakte', sections: ['Notfallkontakte und Angehörige'] },
     { id: 'bearbeiten', label: 'Akte bearbeiten', sections: ['Akte bearbeiten'] },
@@ -1521,14 +1537,48 @@ async function patientActionForm(type) {
   modal(title, `<form class="inline-form" id="patient-action-form" data-patient-action-form="${type}">${fields}<div class="modal-actions"><button class="button ${type === 'discharge' ? 'danger' : ''}" type="submit" ${disabled ? 'disabled' : ''}>${type === 'discharge' ? 'Entlassen und Bericht abschließen' : type === 'transfer' ? 'In ausgewählten Raum verlegen' : 'Speichern'}</button><button class="button secondary" type="button" data-action="patient-detail">Zurück zur Akte</button></div></form>`, type !== 'transfer', 'Patientenakte');
 }
 
+function admissionSearchResults(query) {
+  const search = query.trim().toLocaleLowerCase('de');
+  if (search.length < 2) return '<div class="hint">Mindestens zwei Zeichen eingeben.</div>';
+  const matches = state.patients.filter((patient) =>
+    `${patient.firstName || ''} ${patient.lastName || ''} ${patient.codename || ''} ${patient.caseId || ''}`.toLocaleLowerCase('de').includes(search)
+    || `${patient.lastName || ''} ${patient.firstName || ''}`.toLocaleLowerCase('de').includes(search));
+  if (!matches.length) return '<div class="hint">Keine passende Akte gefunden.</div>';
+  return `${matches.slice(0, 25).map((patient) => {
+    const active = patient.status !== 'Entlassen' || state.patients.some((item) =>
+      (item.personId || item.id) === (patient.personId || patient.id) && item.status !== 'Entlassen');
+    return `<div class="history-row"><div class="history-text"><strong>${escapeHtml(patientDisplayName(patient))}</strong><small>Geburtsdatum: ${formatDate(patient.dob)} · Fall: ${escapeHtml(patient.caseId || 'Nicht angegeben')} · ${escapeHtml(patient.status)} · Aufnahme: ${formatDate(patient.createdAt)}</small>${active ? '<span>Für diese Person besteht ein offener Fall.</span>' : `<button class="table-action" type="button" data-select-previous-patient="${escapeHtml(patient.id)}">Diese Akte für Wiederaufnahme auswählen</button>`}</div></div>`;
+  }).join('')}${matches.length > 25 ? '<div class="hint">Weitere Treffer: Bitte die Suche verfeinern.</div>' : ''}`;
+}
+
+function selectPreviousPatient(form, patient) {
+  form.elements.previousPatientId.value = patient.id;
+  for (const name of ['firstName', 'lastName', 'gender', 'insurance', 'emergencyName', 'emergencyRelation', 'emergencyPhone']) {
+    form.elements[name].value = patient[name] || '';
+  }
+  form.elements.codenameUse.checked = Boolean(patient.codename);
+  form.elements.codename.value = patient.codename || '';
+  form.elements.dobUnknown.checked = Boolean(patient.dobUnknown);
+  form.elements.dob.disabled = Boolean(patient.dobUnknown);
+  form.elements.dob.value = patient.dobUnknown ? '' : patient.dob || '';
+  form.elements.estimatedAge.value = patient.dobUnknown && patient.estimatedAge ? String(patient.estimatedAge) : '';
+  form.querySelector('#estimated-age-field').style.display = patient.dobUnknown ? 'grid' : 'none';
+  form.querySelector('[data-selected-previous-patient]').textContent = `Ausgewählt: ${patientDisplayName(patient)} · ${patient.caseId || 'Fall-ID fehlt'}. Bitte Identität und übernommene Daten prüfen.`;
+}
+
 async function admissionForm() {
   await ensureFloorPlan();
-  if (!state.patients.length) state.patients = await api('/api/patients');
+  state.patients = await api('/api/patients');
   state.destinationCategory = '';
   state.selectedRoomId = null;
   state.selectedBedId = null;
 
   const sections = [
+    formSection('Frühere Patientenakte suchen', `
+      <div class="field full"><label for="admission-patient-search">Name oder Fall-ID</label><input id="admission-patient-search" type="search" data-admission-patient-search autocomplete="off" placeholder="Name oder Fall-ID eingeben"></div>
+      <div class="full"><p class="hint">Bei Wiederaufnahme eine Akte auswählen und die Identität anhand der Angaben bestätigen. Es wird ein neuer Fall angelegt.</p><div data-admission-patient-results aria-live="polite"></div><p data-selected-previous-patient class="hint">Keine frühere Akte ausgewählt.</p><button class="button small secondary" type="button" data-clear-previous-patient>Verknüpfung entfernen</button></div>
+      <input type="hidden" name="previousPatientId" value="">
+    `),
     formSection('Stammdaten', `
       ${field('Vorname', 'firstName', { placeholder: 'Wenn bekannt' })}
       ${field('Nachname', 'lastName', { placeholder: 'Wenn bekannt' })}
@@ -1970,6 +2020,22 @@ function saveAttachment(attachment) {
 }
 
 app.addEventListener('click', async (event) => {
+  const previousPatientButton = event.target.closest('[data-select-previous-patient]');
+  if (previousPatientButton) {
+    const form = previousPatientButton.closest('#admission-form');
+    const patient = state.patients.find((item) => item.id === previousPatientButton.dataset.selectPreviousPatient);
+    if (form && patient) selectPreviousPatient(form, patient);
+    return;
+  }
+  const clearPreviousButton = event.target.closest('[data-clear-previous-patient]');
+  if (clearPreviousButton) {
+    const form = clearPreviousButton.closest('#admission-form');
+    if (form) {
+      form.elements.previousPatientId.value = '';
+      form.querySelector('[data-selected-previous-patient]').textContent = 'Keine frühere Akte ausgewählt. Bereits übernommene Daten bleiben im Formular.';
+    }
+    return;
+  }
   const brandLink = event.target.closest('.brand');
   if (brandLink) {
     event.preventDefault();
@@ -2369,6 +2435,10 @@ app.addEventListener('submit', async (event) => {
 });
 
 app.addEventListener('change', async (event) => {
+  if (event.target.matches('select[data-triage-category]')) {
+    event.target.dataset.triageCategory = event.target.value;
+    return;
+  }
   const patientChecklistControl = event.target.closest('[data-patient-checklist]');
   if (patientChecklistControl) {
     const patientId = patientChecklistControl.dataset.patientChecklist;
@@ -2564,6 +2634,11 @@ app.addEventListener('change', async (event) => {
 });
 
 app.addEventListener('input', (event) => {
+  if (event.target.matches('[data-admission-patient-search]')) {
+    const results = event.target.closest('#admission-form')?.querySelector('[data-admission-patient-results]');
+    if (results) results.innerHTML = admissionSearchResults(event.target.value);
+    return;
+  }
   if (event.target.name === 'templateSearch' && event.target.closest('#op-report-form, #complete-surgery-report-form')) {
     updateOpTemplateOptions(event.target.closest('form'));
   }

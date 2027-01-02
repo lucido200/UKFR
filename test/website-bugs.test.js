@@ -450,6 +450,48 @@ test('Wiederholte Patientenaufnahme erzeugt keinen Doppel-Eintrag und Entlassung
   assert.equal(finalLetter.dischargeType, 'Nach Hause');
 });
 
+test('Wiederaufnahme verknüpft getrennte Fälle und verhindert gleichzeitige Aufenthalte', async (t) => {
+  const { request, directory } = await fixture(t);
+  const admission = {
+    firstName: 'Alex', lastName: 'Beispiel', dob: '1990-01-02', insurance: 'Testversicherung',
+    emergencyName: 'Kontakt', admissionReason: 'Erster Aufenthalt',
+    roomId: '7', bedId: '7-1', destinationCategory: 'Schockraum',
+  };
+  const first = await request('/api/patients', 'POST', admission);
+  assert.equal(first.status, 201);
+  const route = `/api/patients/${first.body.id}`;
+  assert.equal((await request('/api/patients', 'POST', { ...admission, previousPatientId: first.body.id })).status, 409);
+  assert.equal((await request('/api/patients', 'POST', { ...admission, previousPatientId: 'missing' })).status, 404);
+  const diagnosis = await request(`${route}/diagnoses`, 'POST', { classification: 'Diagnose', name: 'Alter Befund', justification: 'Dokumentiert' });
+  assert.equal(diagnosis.status, 201);
+  assert.equal((await request(`${route}/actions`, 'PATCH', { type: 'discharge', dischargeType: 'Nach Hause' })).status, 200);
+
+  const readmission = { ...admission, previousPatientId: first.body.id, admissionReason: 'Neuer Aufenthalt', admissionKey: 'second-case' };
+  const second = await request('/api/patients', 'POST', readmission);
+  assert.equal(second.status, 201);
+  assert.notEqual(second.body.id, first.body.id);
+  assert.notEqual(second.body.caseId, first.body.caseId);
+  assert.equal(second.body.personId, first.body.id);
+  assert.equal(second.body.diagnoses.length, 0);
+  assert.equal(second.body.admissionReason, 'Neuer Aufenthalt');
+  assert.equal((await request('/api/patients', 'POST', readmission)).body.id, second.body.id);
+  assert.equal((await request('/api/patients', 'POST', { ...readmission, admissionKey: 'another-attempt' })).status, 409);
+
+  assert.equal((await request(`/api/patients/${second.body.id}/actions`, 'PATCH', { type: 'discharge', dischargeType: 'Nach Hause' })).status, 200);
+  const third = await request('/api/patients', 'POST', { ...readmission, previousPatientId: second.body.id, admissionKey: 'third-case' });
+  assert.equal(third.status, 201);
+  assert.equal(third.body.personId, first.body.id);
+  const patients = (await request('/api/patients')).body;
+  assert.equal(patients.find((patient) => patient.id === first.body.id).diagnoses[0].name, 'Alter Befund');
+  assert.equal(patients.find((patient) => patient.id === first.body.id).status, 'Entlassen');
+  assert.equal((await request(`/api/patients/${third.body.id}/actions`, 'PATCH', { type: 'discharge', dischargeType: 'Nach Hause' })).status, 200);
+  const namesake = await request('/api/patients', 'POST', { ...admission, dob: '1980-01-02' });
+  assert.equal(namesake.status, 201);
+  assert.equal(namesake.body.personId, undefined);
+  const stored = JSON.parse(await fs.readFile(path.join(directory, 'data', 'clinic.json'), 'utf8'));
+  assert.equal(stored.patients.filter((patient) => (patient.personId || patient.id) === first.body.id).length, 3);
+});
+
 test('OP-Abschluss und Bericht werden gemeinsam validiert und gespeichert', async (t) => {
   const { request } = await fixture(t);
   const patient = (await request('/api/patients', 'POST', {

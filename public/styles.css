@@ -989,6 +989,19 @@ tr:hover td { background: #f8faf8; }
 :root[data-theme="dark"] .field select,
 :root[data-theme="dark"] .field textarea { background: #17231b; border-color: var(--line); color: var(--ink); }
 
+[data-triage-category="SKI"] { --triage-background: #fee2e2; --triage-foreground: #991b1b; }
+[data-triage-category="SKII"] { --triage-background: #fef08a; --triage-foreground: #713f12; }
+[data-triage-category="SKIII"] { --triage-background: #bbf7d0; --triage-foreground: #14532d; }
+[data-triage-category="SKIV"] { --triage-background: #bfdbfe; --triage-foreground: #1e3a8a; }
+.triage-banner[data-triage-category] { background: var(--triage-background, var(--paper)); border-left-color: var(--triage-foreground, var(--muted)); }
+.triage-banner[data-triage-category] strong,
+.triage-banner[data-triage-category] span { color: var(--triage-foreground, var(--ink)); }
+.triage-banner[data-triage-category] span { background: var(--triage-background, var(--white)); border-color: var(--triage-foreground, var(--line)); }
+.badge.triage-badge { background: var(--triage-background, var(--paper)); color: var(--triage-foreground, var(--ink)); }
+.field select[data-triage-category],
+:root[data-theme="dark"] .field select[data-triage-category] { background: var(--triage-background, var(--white)); border-color: var(--triage-foreground, var(--line)); color: var(--triage-foreground, var(--ink)); }
+.field select option[data-triage-category] { background: var(--triage-background); color: var(--triage-foreground); }
+
 @media (max-width: 940px) and (min-width: 701px) {
   .app-layout { grid-template-columns: 216px minmax(0, 1fr); }
   .sidebar .brand-name { display: grid; }

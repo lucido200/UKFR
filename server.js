@@ -1630,16 +1630,26 @@ async function handleApi(request, response, url) {
   if (route === '/api/patients' && method === 'POST') {
     if (!hasRole(user, ['admin', 'klinik'])) return sendJson(response, 403, { error: 'Keine Berechtigung.' });
     const body = await readBody(request);
-  const admissionKey = String(body.admissionKey || '').trim().slice(0, 100);
-  if (admissionKey) {
-    const existing = store.patients.find((patient) => patient.admissionKey === admissionKey);
-    if (existing) return sendJson(response, 201, existing);
-  }
+    const admissionKey = String(body.admissionKey || '').trim().slice(0, 100);
+    if (admissionKey) {
+      const existing = store.patients.find((patient) => patient.admissionKey === admissionKey);
+      if (existing) return sendJson(response, 201, safePatient(existing));
+    }
+    let personId = '';
+    if (body.previousPatientId) {
+      const previous = store.patients.find((patient) => patient.id === body.previousPatientId);
+      if (!previous) return sendJson(response, 404, { error: 'Die ausgewählte Patientenakte wurde nicht gefunden.' });
+      if (previous.status !== 'Entlassen') return sendJson(response, 409, { error: 'Nur entlassene Patienten können erneut aufgenommen werden.' });
+      personId = previous.personId || previous.id;
+      if (store.patients.some((patient) => (patient.personId || patient.id) === personId && patient.status !== 'Entlassen')) {
+        return sendJson(response, 409, { error: 'Für diese Person besteht bereits ein offener Fall. Bitte die Patientenliste aktualisieren.' });
+      }
+    }
     const firstName = String(body.firstName || '').trim();
     const lastName = String(body.lastName || '').trim();
     const codenameMap = { 'Männlich': 'John Doe', 'Weiblich': 'Jane Doe', 'Divers': 'Alex Doe', 'Keine Angabe': 'Unbekannter Patient' };
     const codename = body.codenameUse === 'true'
-      ? (codenameMap[String(body.gender || '')] || 'Unbekannter Patient')
+      ? (String(body.codename || '').trim() || codenameMap[String(body.gender || '')] || 'Unbekannter Patient')
       : String(body.codename || '').trim();
     const dobUnknown = body.dobUnknown === 'true';
     const estimatedAge = dobUnknown ? Math.max(0, Math.min(130, Number.parseInt(body.estimatedAge || '0', 10) || 0)) : null;
@@ -1659,7 +1669,7 @@ async function handleApi(request, response, url) {
     if (initialDiagnosis) events.unshift({ type: 'Verdachtsdiagnose aufgenommen', text: `${initialDiagnosis.name} · ${initialDiagnosis.justification}`, at: initialDiagnosis.at });
     const patient = {
       id: id(), caseId: newCaseId(), firstName: firstName.slice(0, 80), lastName: lastName.slice(0, 80), codename: codename.slice(0, 80),
-      admissionKey,
+      admissionKey, ...(personId ? { personId } : {}),
       dob: dobUnknown ? '' : String(body.dob || ''), dobUnknown, estimatedAge, gender: String(body.gender || ''), insurance: String(body.insurance || ''),
       bloodType: String(body.bloodType || ''), allergies: String(body.allergies || ''),
       admissionReason,
@@ -1688,7 +1698,7 @@ async function handleApi(request, response, url) {
       'Neue Patientenaufnahme',
       `Zielbereich: ${discordText(patient.destinationCategory)} · Status: ${discordText(patient.status)}. Identifizierende und medizinische Details bleiben in der geschützten Patientenakte.`,
     );
-    return sendJson(response, 201, patient);
+    return sendJson(response, 201, safePatient(patient));
   }
 
   if (route === '/api/doctors' && method === 'GET') {
